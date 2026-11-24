@@ -141,6 +141,7 @@ function M.begin(command, cwd)
     }
 
     write(0, -1, header)
+    mark(1, "ShoutMeta", 0, #"Command:")
     mark(1, "ShoutCommand", #"Command:   ", #header[1])
     mark(2, "ShoutMeta", 0, #"Directory:")
     mark(3, "ShoutMeta", 0, #"Started:")

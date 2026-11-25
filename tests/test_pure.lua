@@ -59,6 +59,20 @@ lines, tail = decoder:feed(string.rep("x", 100))
 expect(#tail <= 40, true)
 expect(tail:sub(1, 17), "[line truncated] ")
 
+local sample = "before\27[31m red\27[0m\nprogress\rreplaced\nend"
+local reference = stream.new()
+local full, final = reference:feed(sample)
+for cut = 1, #sample - 1 do
+    local fragmented = stream.new()
+    local a = fragmented:feed(sample:sub(1, cut))
+    local b, tail = fragmented:feed(sample:sub(cut + 1))
+    for _, line in ipairs(b) do
+        a[#a + 1] = line
+    end
+    expect(table.concat(a, "\n"), table.concat(full, "\n"))
+    expect(tail, final)
+end
+
 local previous_vim = vim
 vim = {
     trim = function(text)
@@ -75,6 +89,9 @@ vim = {
                 or path == "/project/main.py"
                 or path == "/project/main.rs"
                 or path == "/project/build/src/a.c"
+                or path == "/project/src/a.c"
+                or path == "/project/src/é.c"
+                or path == "/project/sub dir/source file.c"
             then
                 return { type = "file" }
             end
@@ -88,13 +105,41 @@ local item = location.parse("src/main.c:18:12: error: test", "/project")
 expect(item.path, "/project/src/main.c")
 expect(item.line, 18)
 expect(item.column, 12)
+expect(item.link_start, 0)
+expect(item.link_end, #"src/main.c:18:12:")
+expect(item.severity, "error")
+expect(item.severity_start, #"src/main.c:18:12: ")
+expect(item.severity_end, #"src/main.c:18:12: error:")
 
 item = location.parse('  File "main.py", line 7, in main', "/project")
 expect(item.line, 7)
+expect(item.link_start, 2)
+expect(item.link_end, #('  File "main.py", line 7'))
+expect(item.severity, nil)
 
 item = location.parse("  --> main.rs:8:2", "/project")
 expect(item.column, 2)
+expect(item.link_start, 6)
+expect(item.link_end, #"  --> main.rs:8:2")
 
+local diagnostics = {
+    { "  src/a.c:3:9: warning: mentions error: later", "src/a.c:3:9:", "warning:" },
+    { "src/é.c:12:4: fatal error: test", "src/é.c:12:4:", "fatal error:" },
+    { "sub dir/source file.c(5,8): error: test", "sub dir/source file.c(5,8)", "error:" },
+    { "main.py:6: warning: test", "main.py:6:", "warning:" },
+}
+
+for _, diagnostic in ipairs(diagnostics) do
+    local text, link, severity = unpack(diagnostic)
+    item = assert(location.parse(text, "/project"))
+    expect(text:sub(item.link_start + 1, item.link_end), link)
+    expect(text:sub(item.severity_start + 1, item.severity_end), severity)
+end
+
+item = location.parse("src/main.c:18:12: note: ignored", "/project")
+expect(item.severity, nil)
+expect(location.parse("src/main.c:0:1: error: invalid line", "/project"), nil)
+expect(location.parse("src/main.c:1:0: error: invalid column", "/project"), nil)
 expect(location.parse("missing.c:1: error: missing", "/project"), nil)
 
 local index = location.new("/project")

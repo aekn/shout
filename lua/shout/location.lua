@@ -3,6 +3,14 @@ local M = {}
 local Index = {}
 Index.__index = Index
 
+local formats = {
+    '^%s*()File "(.-)", line (%d+)',
+    '^%s*%-%->%s+()(.+):(%d+):(%d+)()%s*$',
+    '^%s*()(.-)%((%d+),(%d+)%)()%s*:',
+    '^%s*()(.-):(%d+):(%d+):',
+    '^%s*()(.-):(%d+):',
+}
+
 local function absolute(cwd, path)
     if path:sub(1, 1) == "/" then
         return vim.fs.normalize(path, { plain = true })
@@ -26,31 +34,38 @@ local function resolve(cwd, filename)
 end
 
 function M.parse(text, cwd)
-    local filename, line, col = text:match('^%s*File "(.-)", line (%d+)')
-    if not filename then
-        filename, line, col = text:match("^%s*%-%->%s+(.+):(%d+):(%d+)")
-    end
-    if not filename then
-        filename, line, col = text:match("^%s*(.-)%((%d+),(%d+)%)%s*:")
-    end
-    if not filename then
-        filename, line, col = text:match("^%s*(.-):(%d+):(%d+):")
-    end
-    if not filename then
-        filename, line = text:match("^%s*(.-):(%d+):")
-    end
+    for _, pattern in ipairs(formats) do
+        local _, stop, start, filename, row, column, after = text:find(pattern)
+        if start then
+            local line = tonumber(row)
+            local col = tonumber(column)
+            if not line or line < 1 or (col and col < 1) then
+                return nil
+            end
 
-    line, col = tonumber(line), tonumber(col)
-    if not line or line < 1 or (col and col < 1) then
-        return nil
-    end
+            local path = resolve(cwd, filename)
+            if not path then
+                return nil
+            end
 
-    local path = resolve(cwd, filename)
-    if not path then
-        return nil
-    end
+            local item = {
+                path = path,
+                line = line,
+                column = col or 1,
+                link_start = start - 1,
+                link_end = after and after - 1 or stop,
+            }
 
-    return { path = path, line = line, column = col or 1 }
+            local spaces, label = text:sub(stop + 1):match("^(%s*)([%a ]+):")
+            if label == "error" or label == "fatal error" or label == "warning" then
+                item.severity = label == "warning" and "warning" or "error"
+                item.severity_start = stop + #spaces
+                item.severity_end = item.severity_start + #label + 1
+            end
+
+            return item
+        end
+    end
 end
 
 function Index:clear()
@@ -87,8 +102,11 @@ function Index:feed(text, id)
 end
 
 function Index:trim(first_retained)
-    local removed = 0
+    if not self.items[1] or self.items[1].id >= first_retained then
+        return
+    end
 
+    local removed = 0
     for _, item in ipairs(self.items) do
         if item.id >= first_retained then
             break
@@ -96,15 +114,10 @@ function Index:trim(first_retained)
         removed = removed + 1
     end
 
-    if removed == 0 then
-        return
-    end
-
     local kept = {}
     for i = removed + 1, #self.items do
         kept[#kept + 1] = self.items[i]
     end
-
     self.items = kept
 
     if self.selected then

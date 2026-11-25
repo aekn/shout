@@ -257,12 +257,25 @@ function M.finish(text, success)
 
     text = display_line(text)
     write(-1, -1, { "", text })
-    mark(row, success and "ShoutSuccess" or "ShoutFailure", 0, #text)
+
+    local label_end = text:find(":", 1, true)
+    if label_end then
+        mark(row, "ShoutMeta", 0, label_end)
+    end
+
+    local col, code = text:match(".*exit ()(%-?%d+)%)$")
+    if not col then
+        col, code = text:match(".*signal ()(%-?%d+)%)$")
+    end
+    if col then
+        mark(row, success and "ShoutSuccess" or "ShoutFailure",
+            col - 1, col - 1 + #code)
+    end
 
     restore_follow(follow)
 end
 
-function M.mark_location(id, line)
+function M.mark_location(id, item)
     if not valid() then
         return
     end
@@ -272,25 +285,10 @@ function M.mark_location(id, line)
         return
     end
 
-    local _, stop = line:find(":%d+:%d+:")
-    if not stop then
-        _, stop = line:find(":%d+:")
-    end
-
-    if #line > 0 then
-        mark(row, "ShoutLocation", 0, stop or #line)
-    end
-
-    local start_col, end_col = line:find("error:", 1, true)
-    local group = "ShoutFailure"
-
-    if not start_col then
-        start_col, end_col = line:find("warning:", 1, true)
-        group = "ShoutWarning"
-    end
-
-    if start_col then
-        mark(row, group, start_col - 1, end_col)
+    mark(row, "ShoutLocation", item.link_start, item.link_end)
+    if item.severity then
+        local group = item.severity == "warning" and "ShoutWarning" or "ShoutFailure"
+        mark(row, group, item.severity_start, item.severity_end)
     end
 end
 

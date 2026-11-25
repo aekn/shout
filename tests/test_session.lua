@@ -8,6 +8,7 @@ local scheduled = {}
 local callbacks
 local lines = {}
 local last_footer
+local marked
 local cwd = "/project"
 local exists = true
 local current_win = 10
@@ -44,7 +45,7 @@ package.loaded["shout.output"] = {
     end,
     trim = function() return 0 end,
     first_retained = function() return 1 end,
-    mark_location = function() end,
+    mark_location = function(id, item) marked = { id = id, item = item } end,
     clear_selection = function() end,
     select = function() end,
     id_at_row = function(row) return row - 4 end,
@@ -108,6 +109,10 @@ for _, fn in ipairs(scheduled) do
     fn()
 end
 assert(#lines == 1)
+assert(marked.id == 1)
+assert(marked.item.link_start == 0)
+assert(marked.item.link_end == #"src/a.c:1:1:")
+assert(marked.item.severity == "error")
 
 exists = false
 assert(not shout.next())

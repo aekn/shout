@@ -41,7 +41,7 @@ local function append_output(run, lines, tail)
         local id = first_id + i - 1
         local item = run.locations:feed(line, id)
         if item and id >= first_retained then
-            output.mark_location(id, line)
+            output.mark_location(id, item)
         end
     end
 

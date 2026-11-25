@@ -36,6 +36,10 @@ local text = transcript()
 assert(text:find("hello from shout", 1, true))
 assert(text:find("Finished:", 1, true))
 
+assert(shout.run("printf 'stderr from shout\\n' >&2"))
+wait_finished()
+assert(transcript():find("stderr from shout", 1, true))
+
 vim.cmd("Sho")
 assert(api.nvim_get_current_buf() == output_buf())
 vim.cmd("close")

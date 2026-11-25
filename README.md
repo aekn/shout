@@ -8,4 +8,4 @@ Inspired by [Emacs compilation mode].
 
 There's a little more in `:help shout`.
 
-[Emacs compilation mode]: https://www.gnu.org/software/emacs/manual/html_node/emacs/Compilation.html
+[Emacs compilation mode]: https://www.gnu.org/software/emacs/manual/html_node/emacs/Compilation-Mode.html

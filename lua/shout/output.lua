@@ -345,9 +345,6 @@ function M.show(focus, selected_id)
         height = 12,
     })
 
-    vim.wo[win].number = false
-    vim.wo[win].relativenumber = false
-    vim.wo[win].signcolumn = "no"
     vim.wo[win].wrap = false
 
     local row = selected_id and M.row_for(selected_id)

@@ -1,102 +1,90 @@
-*shout.txt*    Shell commands and navigable output
+*shout.txt* Shell commands and source locations
 
 ==============================================================================
 SHOUT                                                                  *shout*
 
-Shout runs shell commands asynchronously and displays their output in a Neovim
-buffer. Source locations in command output can be visited directly.
+Shout runs shell commands asynchronously and keeps their output in a buffer.
+You can jump to source locations straight from the output.
 
 ==============================================================================
 COMMANDS                                                      *shout-commands*
 
 :Sh {command}                                                            *:Sh*
-        Run {command} in the current working directory. Output appears in a
-        split while the current window remains focused.
+        Run {command} in the current working directory. The output opens in a
+        bottom split without taking focus.
 
 :Shh                                                                    *:Shh*
         Stop the running command.
 
 :Sho                                                                    *:Sho*
-        Open the output buffer.
+        Open or focus the output buffer.
 
 :Shn                                                                    *:Shn*
-        Go to the next recognized source location.
+        Jump to the next source location.
 
 :Shp                                                                    *:Shp*
-        Go to the previous recognized source location.
+        Jump to the previous source location.
 
 :Shg                                                                    *:Shg*
-        Visit the source location on the current output line.
+        Jump to the source location on the current output line. You can also
+        press <Enter> in the output buffer.
 
 ==============================================================================
 DIALS                                                            *shout-dials*
 
-Dials are named abbreviations for shell command text. Define them in your
-Neovim configuration. >lua
+Dials are like shell aliases. Define them in your config: >lua
 
-    local shout = require("shout")
-    shout.dial("test", "make test")
-    shout.dial("cc", "clang -std=c23 -Wall -Wextra -pedantic")
+    require("shout").dial("cc", "clang -std=c23 -Wall -Wextra -pedantic")
 <
 
-Use a dial at the start of a command: >vim
+Use one directly, or press <Tab> to expand it for editing: >vim
 
-    :Sh @test
     :Sh @cc main.c -o main
-<
-
-Press <Tab> after an exact dial name to expand its full command on the command
-line for editing: >vim
-
     :Sh @cc<Tab>
 <
-
-Dials expand once. Any remaining arguments are appended as shell text. The
-expanded command is shown in the output buffer.
 
 ==============================================================================
 OUTPUT                                                          *shout-output*
 
-The output buffer is an ordinary read-only Neovim buffer. Search, move, and
-yank as usual. The command continues if its output window is closed.
+The output is a read-only buffer, not a terminal. Closing its window doesn't
+stop the command or discard the output.
 
-Output includes the command, directory, start time, and completion status.
-Common source references such as `file:line:column`, Rust source markers,
-and Python traceback frames can be visited with |:Shn|, |:Shp|, and |:Shg|.
-
-Shout runs noninteractive shell commands. Use |:terminal| for interactive
-programs. Output is retained up to a bounded size; older lines may be trimmed.
+Only one command runs at a time. A new run replaces the previous output, and
+older lines are trimmed when the buffer gets too large. Use |:terminal| for
+programs that need interactive input.
 
 ==============================================================================
 HIGHLIGHTS                                                  *shout-highlights*
 
-Shout defines these default-linked highlight groups, which a colorscheme can
-override: >
+These groups can be overridden by your colorscheme: >
 
     ShoutMeta       Metadata labels
     ShoutCommand    Command text
     ShoutLocation   Source references
-    ShoutSelected   Current output location
-    ShoutSuccess    Successful completion
-    ShoutFailure    Failures
+    ShoutSelected   Selected source location
+    ShoutSuccess    Successful exit status
+    ShoutFailure    Errors and unsuccessful status
     ShoutWarning    Warnings
 <
+
 ==============================================================================
 LUA API                                                            *shout-api*
 
 >lua
-    require("shout").run(command)
-    require("shout").stop()
-    require("shout").show()
-    require("shout").next()
-    require("shout").prev()
-    require("shout").goto_line()
-    require("shout").dial(name, command)
-    require("shout").status()
+    local shout = require("shout")
+
+    shout.run(command)
+    shout.stop()
+    shout.show()
+    shout.next()
+    shout.prev()
+    shout.goto_line()
+    shout.dial(name, command)
+    shout.status()
 <
 
-`run()` requires a command. `status()` returns a snapshot of the current
-run state and its result.
+`status()` returns `state` and any available `command`, `cwd`, `outcome`,
+`exit_code`, `signal`, and `error`.
 
 ==============================================================================
 

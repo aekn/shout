@@ -5,6 +5,7 @@ local next_buf = 0
 local namespaces = 0
 local cursor
 local extmarks = {}
+local keymap
 
 local function offset(n, i)
     return i < 0 and n + 1 + i or i
@@ -86,12 +87,19 @@ vim = {
         end,
     }),
     fn = { win_findbuf = function() return {} end },
+    keymap = {
+        set = function(mode, lhs, rhs, opts)
+            keymap = { mode = mode, lhs = lhs, rhs = rhs, opts = opts }
+        end,
+    },
     wo = setmetatable({}, { __index = function() return {} end }),
 }
 
 local output = dofile("lua/shout/output.lua")
 
 output.begin("make test", "/project")
+assert(keymap.mode == "n" and keymap.lhs == "<CR>")
+assert(keymap.rhs == "<Cmd>Shg<CR>" and keymap.opts.buffer == output.buffer())
 
 local first = output.append({ "source.c:1:1: error", "second" }, "partial")
 assert(first == 1)

@@ -48,8 +48,13 @@ local function ensure()
     vim.bo[bufnr].bufhidden = "hide"
     vim.bo[bufnr].swapfile = false
     vim.bo[bufnr].undolevels = -1
-    vim.bo[bufnr].filetype = "shout"
     vim.bo[bufnr].modifiable = false
+
+    vim.keymap.set("n", "<CR>", "<Cmd>Shg<CR>", {
+        buffer = bufnr,
+        desc = "Follow source location",
+    })
+    vim.bo[bufnr].filetype = "shout"
 
     return bufnr
 end

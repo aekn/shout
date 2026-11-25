@@ -42,6 +42,8 @@ assert(transcript():find("stderr from shout", 1, true))
 
 vim.cmd("Sho")
 assert(api.nvim_get_current_buf() == output_buf())
+local enter = vim.fn.maparg("<CR>", "n", false, true)
+assert(enter.buffer == 1 and enter.rhs == "<Cmd>Shg<CR>")
 vim.cmd("close")
 assert(api.nvim_buf_is_valid(output_buf()))
 

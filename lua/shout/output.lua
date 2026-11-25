@@ -253,23 +253,24 @@ function M.finish(text, success)
     end
 
     local follow = following()
-    local row = api.nvim_buf_line_count(bufnr) + 2
-
     text = display_line(text)
-    write(-1, -1, { "", text })
+
+    local footer = line_count > 0 and { "", text } or { text }
+    local row = api.nvim_buf_line_count(bufnr) - 1 + #footer
+    write(-2, -1, footer)
 
     local label_end = text:find(":", 1, true)
     if label_end then
         mark(row, "ShoutMeta", 0, label_end)
     end
 
-    local col, code = text:match(".*exit ()(%-?%d+)%)$")
-    if not col then
-        col, code = text:match(".*signal ()(%-?%d+)%)$")
+    local start_col, end_col = text:find("exit %-?%d+%)$")
+    if not start_col then
+        start_col, end_col = text:find("signal %-?%d+%)$")
     end
-    if col then
+    if start_col then
         mark(row, success and "ShoutSuccess" or "ShoutFailure",
-            col - 1, col - 1 + #code)
+            start_col - 1, end_col - 1)
     end
 
     restore_follow(follow)

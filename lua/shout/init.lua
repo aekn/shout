@@ -102,6 +102,10 @@ local function on_data(run, data)
     end
 end
 
+local function format_status(label, detail)
+    return string.format("%-11s%s", label .. ":", detail)
+end
+
 local function finish(run, result)
     if run ~= session.run or run.state == "finished" then
         return
@@ -138,12 +142,11 @@ local function finish(run, result)
         reason = "signal " .. result.signal
     end
 
-    local text = string.format(
-        "%s: %s (%.2fs, %s)",
-        status, os.date("%Y-%m-%d %H:%M:%S"), elapsed, reason
+    local detail = string.format(
+        "%s (%.2fs, %s)", os.date("%Y-%m-%d %H:%M:%S"), elapsed, reason
     )
 
-    output.finish(text, run.outcome == "success")
+    output.finish(format_status(status, detail), run.outcome == "success")
 end
 
 function M.run(command)
@@ -202,7 +205,7 @@ function M.run(command)
         run.outcome = "spawn_error"
         run.error = start_err
 
-        output.finish("Failed: " .. start_err, false)
+        output.finish(format_status("Failed", start_err), false)
         message("cannot start shell: " .. start_err, "ErrorMsg")
         return false
     end

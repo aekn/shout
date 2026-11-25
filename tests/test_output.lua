@@ -130,7 +130,7 @@ local code = footer[#footer]
 assert(label.row == #body - 1 and label.group == "ShoutMeta")
 assert(body[#body]:sub(label.col + 1, label.finish) == "Finished:")
 assert(code.group == "ShoutSuccess")
-assert(body[#body]:sub(code.col + 1, code.finish) == "0")
+assert(body[#body]:sub(code.col + 1, code.finish) == "exit 0")
 
 output.show(true, last_id)
 assert(cursor[1] == output.row_for(last_id))

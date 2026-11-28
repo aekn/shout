@@ -13,6 +13,9 @@ COMMANDS                                                      *shout-commands*
         Run {command} in the current working directory. The output opens in a
         bottom split without taking focus.
 
+:Sh!                                                                    *:Sh!*
+        Rerun the last command in its original directory.        
+
 :Shh                                                                    *:Shh*
         Stop the running command.
 
@@ -46,12 +49,13 @@ Use one directly, or press <Tab> to expand it for editing: >vim
 ==============================================================================
 OUTPUT                                                          *shout-output*
 
-The output is a read-only buffer, not a terminal. Closing its window doesn't
-stop the command or discard the output.
+The output is a read-only buffer, not a terminal. Use |:terminal| for programs
+that need interactive input.
 
 Only one command runs at a time. A new run replaces the previous output, and
-older lines are trimmed when the buffer gets too large. Use |:terminal| for
-programs that need interactive input.
+older lines are trimmed when the buffer gets too large. Closing its window
+doesn't stop the command or discard the output. Reopening the output returns
+to the last position you were reading.
 
 ==============================================================================
 HIGHLIGHTS                                                  *shout-highlights*
@@ -74,6 +78,7 @@ LUA API                                                            *shout-api*
     local shout = require("shout")
 
     shout.run(command)
+    shout.rerun()
     shout.stop()
     shout.show()
     shout.next()

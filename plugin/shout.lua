@@ -5,7 +5,12 @@ local function shout()
 end
 
 local function complete(arglead, cmdline, cursorpos)
-    local args = cmdline:sub(1, cursorpos):match("^%s*Sh%s+(.*)$") or ""
+    local typed = cmdline:sub(1, cursorpos)
+    if typed:match("^%s*Sh!") then
+        return {}
+    end
+
+    local args = typed:match("^%s*Sh%s+(.*)$") or ""
 
     if args:match("^@[%w_-]*$") then
         return require("shout.dial").complete(arglead)
@@ -16,8 +21,12 @@ local function complete(arglead, cmdline, cursorpos)
 end
 
 api.nvim_create_user_command("Sh", function(opts)
-    shout().run(opts.args)
-end, { nargs = "+", complete = complete, desc = "Run a shell command", force = false })
+    if opts.bang then
+        shout().rerun(opts.args)
+    else
+        shout().run(opts.args)
+    end
+end, { nargs = "*", bang = true, complete = complete, desc = "Run a shell command", force = false })
 
 api.nvim_create_user_command("Shh", function()
     shout().stop()

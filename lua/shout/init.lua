@@ -149,26 +149,15 @@ local function finish(run, result)
     output.finish(format_status(status, detail), run.outcome == "success")
 end
 
-function M.run(command)
+local function can_start()
     if active(session.run) then
         message("command already running")
         return false
     end
+    return true
+end
 
-    if type(command) ~= "string" or not command:find("%S") then
-        message("command required")
-        return false
-    end
-
-    local expanded, err = dial.expand(vim.trim(command))
-    if not expanded then
-        message(err, "ErrorMsg")
-        return false
-    end
-
-    command = expanded
-    local cwd = vim.fn.getcwd()
-
+local function start(command, cwd)
     local run = {
         command = command,
         cwd = cwd,
@@ -214,6 +203,42 @@ function M.run(command)
     return true
 end
 
+function M.run(command)
+    if not can_start() then
+        return false
+    end
+    if type(command) ~= "string" or not command:find("%S") then
+        message("command required")
+        return false
+    end
+
+    local expanded, err = dial.expand(vim.trim(command))
+    if not expanded then
+        message(err, "ErrorMsg")
+        return false
+    end
+
+    return start(expanded, vim.fn.getcwd())
+end
+
+function M.rerun(args)
+    if args and args:find("%S") then
+        message("rerun takes no arguments")
+        return false
+    end
+    if not can_start() then
+        return false
+    end
+
+    local previous = session.run
+    if not previous then
+        message("no previous command")
+        return false
+    end
+
+    return start(previous.command, previous.cwd)
+end
+
 function M.stop()
     local run = session.run
     if not active(run) then
@@ -242,9 +267,7 @@ function M.show()
         return false
     end
 
-    local run = session.run
-    local selected = run and run.locations.items[run.locations.selected]
-    output.show(true, selected and selected.id)
+    output.show(true)
     return true
 end
 

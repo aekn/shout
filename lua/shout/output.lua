@@ -3,11 +3,13 @@ local api = vim.api
 
 local marks = api.nvim_create_namespace("shout")
 local selection = api.nvim_create_namespace("shout.selection")
+local view = api.nvim_create_namespace("shout.view")
 
 local bufnr
 local first_line = 1
 local line_count = 0
 local byte_count = 0
+local follow_hidden = false
 
 local header_lines = 4
 local max_lines = 12000
@@ -36,6 +38,24 @@ local function valid()
     return bufnr ~= nil and api.nvim_buf_is_valid(bufnr)
 end
 
+local function windows()
+    return valid() and vim.fn.win_findbuf(bufnr) or {}
+end
+
+local function remember_view()
+    for _, win in ipairs(windows()) do
+        if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == bufnr then
+            local cursor = api.nvim_win_get_cursor(win)
+            follow_hidden = cursor[1] == api.nvim_buf_line_count(bufnr)
+            api.nvim_buf_set_extmark(bufnr, view, cursor[1] - 1, cursor[2], {
+                id = 1,
+                right_gravity = false,
+            })
+            return
+        end
+    end
+end
+
 local function ensure()
     if valid() then
         return bufnr
@@ -55,6 +75,10 @@ local function ensure()
         desc = "Follow source location",
     })
     vim.bo[bufnr].filetype = "shout"
+    api.nvim_create_autocmd("BufWinLeave", {
+        buffer = bufnr,
+        callback = remember_view,
+    })
 
     return bufnr
 end
@@ -73,10 +97,6 @@ end
 
 local function display_line(text)
     return (text:gsub("\r", "\\r"):gsub("\n", "\\n"))
-end
-
-local function windows()
-    return valid() and vim.fn.win_findbuf(bufnr) or {}
 end
 
 local function following()
@@ -136,6 +156,8 @@ function M.begin(command, cwd)
 
     api.nvim_buf_clear_namespace(bufnr, marks, 0, -1)
     api.nvim_buf_clear_namespace(bufnr, selection, 0, -1)
+    api.nvim_buf_clear_namespace(bufnr, view, 0, -1)
+    follow_hidden = false
 
     local header = {
         "Command:   " .. display_line(command),
@@ -329,7 +351,7 @@ function M.select(id)
     end
 end
 
-function M.show(focus, selected_id)
+function M.show(focus)
     local buf = M.buffer()
     if not buf then
         return nil
@@ -353,8 +375,14 @@ function M.show(focus, selected_id)
 
     vim.wo[win].wrap = false
 
-    local row = selected_id and M.row_for(selected_id)
-    api.nvim_win_set_cursor(win, { row or api.nvim_buf_line_count(buf), 0 })
+    local saved = api.nvim_buf_get_extmark_by_id(buf, view, 1, {})
+    if follow_hidden or #saved == 0 then
+        api.nvim_win_set_cursor(win, { api.nvim_buf_line_count(buf), 0 })
+    else
+        local row = math.min(saved[1] + 1, api.nvim_buf_line_count(buf))
+        local line = api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
+        api.nvim_win_set_cursor(win, { row, math.min(saved[2], #line) })
+    end
     return win
 end
 

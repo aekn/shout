@@ -6,6 +6,10 @@ local namespaces = 0
 local cursor
 local extmarks = {}
 local keymap
+local window_buffers = {}
+local window_cursors = {}
+local window_events = {}
+local saved_marks = {}
 
 local function offset(n, i)
     return i < 0 and n + 1 + i or i
@@ -17,7 +21,11 @@ local api = {
         return namespaces
     end,
     nvim_set_hl = function() end,
-    nvim_create_autocmd = function() end,
+    nvim_create_autocmd = function(event, opts)
+        if event == "BufWinLeave" then
+            window_events[opts.buffer] = opts.callback
+        end
+    end,
     nvim_create_buf = function()
         next_buf = next_buf + 1
         buffers[next_buf] = { "" }
@@ -29,17 +37,40 @@ local api = {
     nvim_buf_set_name = function() end,
     nvim_buf_clear_namespace = function(_, ns)
         extmarks[ns] = {}
+        saved_marks[ns] = {}
     end,
     nvim_buf_set_extmark = function(_, ns, row, col, opts)
+        if opts.id then
+            saved_marks[ns] = saved_marks[ns] or {}
+            saved_marks[ns][opts.id] = { row, col }
+            return opts.id
+        end
         extmarks[ns] = extmarks[ns] or {}
         extmarks[ns][#extmarks[ns] + 1] = {
             row = row, col = col, finish = opts.end_col, group = opts.hl_group,
         }
     end,
+    nvim_buf_get_extmark_by_id = function(_, ns, id)
+        return (saved_marks[ns] and saved_marks[ns][id]) or {}
+    end,
     nvim_get_current_tabpage = function() return 1 end,
-    nvim_tabpage_list_wins = function() return {} end,
-    nvim_open_win = function() return 3 end,
-    nvim_win_set_cursor = function(_, pos) cursor = pos end,
+    nvim_tabpage_list_wins = function()
+        local wins = {}
+        for win in pairs(window_buffers) do wins[#wins + 1] = win end
+        return wins
+    end,
+    nvim_open_win = function(buf)
+        window_buffers[3] = buf
+        return 3
+    end,
+    nvim_win_is_valid = function(win) return window_buffers[win] ~= nil end,
+    nvim_win_get_buf = function(win) return window_buffers[win] end,
+    nvim_win_get_cursor = function(win) return window_cursors[win] end,
+    nvim_set_current_win = function() end,
+    nvim_win_set_cursor = function(win, pos)
+        cursor = pos
+        window_cursors[win] = pos
+    end,
     nvim_buf_line_count = function(buf)
         return #buffers[buf]
     end,
@@ -73,6 +104,19 @@ local api = {
         end
 
         buffers[buf] = result
+
+        local delta = #replacement - (finish - start)
+        for _, ns in pairs(saved_marks) do
+            for _, mark in pairs(ns) do
+                local row = mark[1]
+                if row >= finish then
+                    mark[1] = row + delta
+                elseif row >= start then
+                    mark[1] = start
+                    mark[2] = 0
+                end
+            end
+        end
     end,
 }
 
@@ -86,7 +130,15 @@ vim = {
             return value
         end,
     }),
-    fn = { win_findbuf = function() return {} end },
+    fn = {
+        win_findbuf = function(buf)
+            local wins = {}
+            for win, target in pairs(window_buffers) do
+                if target == buf then wins[#wins + 1] = win end
+            end
+            return wins
+        end,
+    },
     keymap = {
         set = function(mode, lhs, rhs, opts)
             keymap = { mode = mode, lhs = lhs, rhs = rhs, opts = opts }
@@ -140,8 +192,38 @@ assert(body[#body]:sub(label.col + 1, label.finish) == "Finished:")
 assert(code.group == "ShoutSuccess")
 assert(body[#body]:sub(code.col + 1, code.finish) == "exit 0")
 
-output.show(true, last_id)
-assert(cursor[1] == output.row_for(last_id))
+output.show(true)
+assert(cursor[1] == #buffers[output.buffer()])
+
+window_cursors[3] = { output.row_for(last_id) - 5, 0 }
+window_events[output.buffer()]()
+window_buffers[3] = nil
+output.show(true)
+assert(cursor[1] == output.row_for(last_id) - 5)
+
+output.begin("view test", "/project")
+output.append({ "first", "second", "third" }, "")
+window_cursors[3] = { output.row_for(2), 3 }
+window_events[output.buffer()]()
+window_buffers[3] = nil
+output.append({ "fourth" }, "")
+output.show(true)
+assert(cursor[1] == output.row_for(2) and cursor[2] == 3)
+
+window_cursors[3] = { #buffers[output.buffer()], 0 }
+window_events[output.buffer()]()
+window_buffers[3] = nil
+output.begin("new run", "/project")
+output.append({ "new content" }, "")
+output.show(true)
+assert(cursor[1] == #buffers[output.buffer()])
+window_cursors[3] = { #buffers[output.buffer()], 0 }
+window_events[output.buffer()]()
+window_buffers[3] = nil
+output.append({ "second line" }, "")
+output.finish("Finished: 2026-11-27 (0.01s, exit 0)", true)
+output.show(true)
+assert(cursor[1] == #buffers[output.buffer()])
 
 output.begin("make test", "/project")
 local source = "  src/é.c:12:4: warning: test"

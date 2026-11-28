@@ -6,6 +6,7 @@ require("shout.stream")
 
 local scheduled = {}
 local callbacks
+local starts = {}
 local lines = {}
 local last_footer
 local marked
@@ -21,6 +22,7 @@ package.loaded["shout.process"] = {
             return nil, "spawn failed"
         end
         callbacks = { data = on_data, exit = on_exit }
+        starts[#starts + 1] = { command = run.command, cwd = run.cwd }
         return { pid = 1 }
     end,
     stop = function(run)
@@ -98,11 +100,16 @@ vim = {
 
 local shout = dofile("lua/shout/init.lua")
 
+assert(not shout.rerun())
+assert(not shout.rerun("extra argument"))
+assert(shout.status().state == "idle")
+
 shout.dial("cc", "clang -Wall")
 assert(shout.run("@cc src/a.c"))
 assert(shout.status().state == "running")
 assert(shout.status().command == "clang -Wall src/a.c")
 assert(not shout.run("other command"))
+assert(not shout.rerun())
 
 callbacks.data("src/a.c:1:1: error: sample\n")
 for _, fn in ipairs(scheduled) do
@@ -140,6 +147,21 @@ assert(shout.status().outcome == "stopped")
 assert(last_footer:find("Stopped:", 1, true))
 
 cwd = "/other"
+shout.dial("cc", "clang -Wextra")
+local old_callbacks = callbacks
+assert(shout.rerun())
+assert(shout.status().state == "running")
+assert(shout.status().command == "clang -Wall src/a.c")
+assert(shout.status().cwd == "/project")
+assert(starts[#starts].cwd == "/project")
+assert(not shout.rerun("extra argument"))
+assert(not shout.rerun())
+old_callbacks.data("ignored from old process\n")
+old_callbacks.exit({ code = 3, signal = 0 })
+assert(shout.status().state == "running")
+callbacks.exit({ code = 0, signal = 0 })
+assert(shout.status().outcome == "success")
+
 assert(not shout.run())
 assert(not shout.run("   "))
 assert(shout.status().cwd == "/project")

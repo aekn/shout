@@ -1,12 +1,16 @@
 # shout
 
-Run shell commands in Neovim and jump to source locations in their output.
-Inspired by [Emacs compilation mode].
+Run shell commands asynchronously in Neovim and visit source locations in
+their output. Inspired by [Emacs compilation mode].
 
-`:Sh {command}` runs a command, `:Sh!` reruns it, `:Shh` stops it, and `:Sho`
-opens the output. `:Shn` and `:Shp` move between source locations and `:Shg`
-follows one.
+Requires Neovim 0.12.7 or later and a Bourne-compatible shell on Unix.
 
-There's a little more in `:help shout`.
+## Installation
+
+```lua
+vim.pack.add({ 'https://github.com/aekn/shout' })
+```
+
+See `:help shout`.
 
 [Emacs compilation mode]: https://www.gnu.org/software/emacs/manual/html_node/emacs/Compilation-Mode.html

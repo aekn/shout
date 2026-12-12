@@ -1,118 +1,156 @@
 local M = {}
 
-local Stream = {}
-Stream.__index = Stream
+local limit = 8192
+local marker = " [line truncated]"
+local control = "[%z\1-\8\10-\31\127]"
 
-local truncation_marker = "[line truncated] "
-
-local function append(self, text)
-    self.tail = self.tail .. text
-    if #self.tail <= self.max_line then
-        return
-    end
-
-    if self.max_line <= #truncation_marker + 8 then
-        self.tail = self.tail:sub(-self.max_line)
-        return
-    end
-
-    local start = #self.tail - (self.max_line - #truncation_marker) + 1
-
-    while start <= #self.tail do
-        local byte = self.tail:byte(start)
-        if byte < 0x80 or byte >= 0xc0 then
-            break
-        end
-        start = start + 1
-    end
-
-    self.tail = truncation_marker .. self.tail:sub(start)
+function M.new()
+    return { text = "" }
 end
 
-function Stream:feed(data)
-    local lines = {}
-    local pos = 1
-    local n = #data
+local function push(s, text)
+    local room = limit - #s.text
 
-    while pos <= n do
-        if self.carriage_return then
-            self.carriage_return = false
+    if #text > room then
+        s.truncated = true
+        text = text:sub(1, room)
+    end
 
-            if data:sub(pos, pos) == "\n" then
-                lines[#lines + 1] = self.tail
-                self.tail = ""
-                pos = pos + 1
-            else
-                self.tail = ""
+    s.text = s.text .. text
+end
+
+local function consume(s, text)
+    local i = 1
+
+    while i <= #text do
+        local byte = text:byte(i)
+
+        if s.escape == "esc" then
+            if byte == 91 then
+                s.escape = "csi"
+            elseif byte == 93
+                or byte == 80
+                or byte == 88
+                or byte == 94
+                or byte == 95
+            then
+                s.escape = "string"
+            elseif byte < 32 or byte >= 48 then
+                s.escape = nil
             end
-        elseif self.escape then
-            local c = data:sub(pos, pos)
-
-            if self.escape == "esc" then
-                if c == "[" then
-                    self.escape = "csi"
-                elseif c == "]" or c == "P" or c == "_" or c == "^" then
-                    self.escape = "string"
-                else
-                    self.escape = nil
-                end
-            elseif self.escape == "csi" then
-                local byte = c:byte()
-                if byte >= 0x40 and byte <= 0x7e then
-                    self.escape = nil
-                end
-            elseif self.escape == "string" then
-                if c == "\7" then
-                    self.escape = nil
-                elseif c == "\27" then
-                    self.escape = "string_esc"
-                end
+        elseif s.escape == "csi" then
+            if byte >= 64 and byte <= 126 then
+                s.escape = nil
+            end
+        elseif s.escape == "string" then
+            if byte == 7 then
+                s.escape = nil
+            elseif byte == 27 then
+                s.escape = "st"
+            end
+        elseif s.escape == "st" then
+            if byte == 92 then
+                s.escape = nil
             else
-                if c == "\\" then
-                    self.escape = nil
-                else
-                    self.escape = "string"
-                end
+                s.escape = "string"
+            end
+        elseif byte == 27 then
+            s.escape = "esc"
+        elseif byte == 13 then
+            s.cr = true
+        elseif byte == 9 or (byte >= 32 and byte ~= 127) then
+            if s.cr then
+                s.text, s.truncated, s.cr = "", nil, nil
             end
 
-            pos = pos + 1
+            local next_control = text:find(control, i)
+            local last = next_control and next_control - 1 or #text
+
+            push(s, text:sub(i, last))
+            i = last
+        end
+
+        i = i + 1
+    end
+end
+
+local function complete_prefix(text)
+    local i = #text
+
+    if i == 0 or text:byte(i) < 128 then
+        return text
+    end
+
+    while i > 0 and text:byte(i) >= 128 and text:byte(i) < 192 do
+        i = i - 1
+    end
+
+    local b = text:byte(i)
+    local width = b and (
+        b >= 240 and b <= 244 and 4
+        or b >= 224 and b <= 239 and 3
+        or b >= 194 and b <= 223 and 2
+        or 1
+    )
+
+    if width and #text - i + 1 < width then
+        return text:sub(1, i - 1)
+    end
+
+    return text
+end
+
+function M.preview(s)
+    if s.truncated then
+        return complete_prefix(s.text:sub(1, limit - #marker)) .. marker
+    end
+
+    return complete_prefix(s.text)
+end
+
+local function finish(s)
+    local text, truncated = M.preview(s), s.truncated
+
+    s.text, s.truncated, s.cr, s.escape = "", nil, nil, nil
+
+    return text, truncated
+end
+
+function M.flush(s)
+    if s.text ~= "" or s.truncated then
+        return finish(s)
+    end
+end
+
+function M.feed(s, data)
+    local lines, truncated = {}, nil
+
+    for i, text in ipairs(data) do
+        if i < #data
+            and s.text == ""
+            and not s.escape
+            and not s.cr
+            and not s.truncated
+            and #text <= limit
+            and not text:find(control)
+        then
+            lines[#lines + 1] = complete_prefix(text)
         else
-            local i = data:find("%c", pos)
-            if not i then
-                append(self, data:sub(pos))
-                break
-            end
+            consume(s, text)
 
-            if i > pos then
-                append(self, data:sub(pos, i - 1))
-            end
+            if i < #data then
+                local line, cut = finish(s)
+                lines[#lines + 1] = line
 
-            local c = data:sub(i, i)
-            if c == "\27" then
-                self.escape = "esc"
-            elseif c == "\n" then
-                lines[#lines + 1] = self.tail
-                self.tail = ""
-            elseif c == "\r" then
-                self.carriage_return = true
-            elseif c == "\t" then
-                append(self, c)
+                if cut then
+                    truncated = truncated or {}
+                    truncated[#lines] = true
+                end
             end
-
-            pos = i + 1
         end
     end
 
-    return lines, self.tail
-end
-
-function M.new(max_line)
-    return setmetatable({
-        tail = "",
-        escape = nil,
-        carriage_return = false,
-        max_line = max_line or 8192,
-    }, Stream)
+    return lines, truncated
 end
 
 return M

@@ -1,11 +1,15 @@
-NVIM ?= nvim
+NVIM_BIN ?= nvim
 
-.PHONY: test
+.PHONY: test bench
 
 test:
-	$(NVIM) --headless -u NONE -l tests/check_syntax.lua
-	$(NVIM) --headless -u NONE -l tests/test_pure.lua
-	$(NVIM) --headless -u NONE -l tests/test_output.lua
-	$(NVIM) --headless -u NONE -l tests/test_session.lua
-	$(NVIM) --headless -u NONE -l tests/test_process.lua
-	$(NVIM) --headless -u NONE -l tests/test_nvim.lua
+	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/syntax.lua
+	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/stream.lua
+	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/core.lua
+	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/navigation.lua
+	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/output.lua
+	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/lifecycle.lua
+	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/integration.lua
+
+bench:
+	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/benchmark.lua

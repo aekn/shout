@@ -13,5 +13,5 @@ vim.pack.add({ 'https://github.com/aekn/shout' })
 
 See [`:help shout`].
 
-[Emacs compilation mode]: https://www.gnu.org/software/emacs/manual/html_node/emacs/Compilation-Mode.html
+[Emacs compilation mode]: https://www.gnu.org/software/emacs/manual/html_node/emacs/Compilation.html
 [`:help shout`]: doc/shout.txt

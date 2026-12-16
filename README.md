@@ -11,6 +11,8 @@ Requires Neovim 0.12.7 or later and a Bourne-compatible shell on Unix.
 vim.pack.add({ 'https://github.com/aekn/shout' })
 ```
 
+## Usage
+
 See [`:help shout`].
 
 [Emacs compilation mode]: https://www.gnu.org/software/emacs/manual/html_node/emacs/Compilation.html

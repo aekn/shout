@@ -81,7 +81,7 @@ local function candidates(text)
     return result
 end
 
-local function absolute(cwd, path)
+local function rooted(cwd, path)
     if path:sub(1, 1) ~= "/" then
         if not cwd then
             return
@@ -90,35 +90,68 @@ local function absolute(cwd, path)
         path = cwd .. "/" .. path
     end
 
+    return path
+end
+
+local function normalize(path)
     if (path .. "/"):find("/../", 1, true) then
         return vim.uv.fs_realpath(path)
+    end
+
+    if not path:find("//", 1, true)
+        and not path:find("/./", 1, true)
+        and path:sub(-2) ~= "/."
+        and path:sub(-1) ~= "/"
+    then
+        return path
     end
 
     return vim.fs.normalize(path, { plain = true })
 end
 
-local function regular(path)
-    local stat = path and vim.uv.fs_stat(path)
-    return stat and stat.type == "file"
+local function resolve_file(cwd, path, cache)
+    local raw = rooted(cwd, path)
+
+    if not raw then
+        return
+    end
+
+    local cached = cache[raw]
+
+    if cached ~= nil then
+        return cached or nil
+    end
+
+    local resolved = normalize(raw)
+    local stat = resolved and vim.uv.fs_stat(resolved)
+    local file = stat and stat.type == "file" and resolved or nil
+
+    if cache.count < 1024 then
+        cache[raw] = file or false
+        cache.count = cache.count + 1
+    end
+
+    return file
 end
 
-function M.recognize(state, text)
+function M.recognize(state, text, cache)
     if not text:find(":", 1, true) and not text:find('File "', 1, true) then
         return
     end
 
     local found
     local dirs = state.dirs
+    cache = cache or { count = 0 }
 
     for _, item in ipairs(candidates(text)) do
-        local path = absolute(dirs and dirs[#dirs].path, item.path)
+        local path = resolve_file(dirs and dirs[#dirs].path, item.path, cache)
 
-        if regular(path) then
+        if path then
             if dirs and item.path:sub(1, 1) ~= "/" then
                 for i = 1, #dirs - 1 do
-                    local other = absolute(dirs[i].path, item.path)
+                    local other = resolve_file(dirs[i].path, item.path, cache)
 
-                    if other ~= path and regular(other) then
+                    if other and other ~= path then
                         return
                     end
                 end
@@ -171,7 +204,8 @@ local function directory(state, text)
 
     depth = tonumber(depth)
     local current = dirs[#dirs]
-    path = absolute(current.path, path)
+    path = rooted(current.path, path)
+    path = path and normalize(path)
 
     if action == "Entering"
         and path
@@ -204,13 +238,13 @@ function M.trim(buf, state, first, last)
     end
 
     for _, mark in ipairs(api.nvim_buf_get_extmarks(
-        buf, ns, { first, 0 }, { last - 1, -1 }, {}
+        buf, ns, { first, 0 }, { last - 1, -1 }
     )) do
         state.marks[mark[1]] = nil
 
         if state.selected == mark[1] then
             state.selected = nil
-            api.nvim_buf_clear_namespace(buf, selected, 0, -1)
+            api.nvim_buf_del_extmark(buf, selected, 1)
         end
     end
 
@@ -219,13 +253,15 @@ function M.trim(buf, state, first, last)
 end
 
 function M.append(buf, state, lines, row, skip, truncated_lines)
+    local cache = { count = 0 }
+
     for i, text in ipairs(lines) do
         local truncated = truncated_lines and truncated_lines[i]
 
         if truncated and text:match("^%s*g?make") then
             state.dirs = nil
         elseif not truncated and not directory(state, text) and i > skip then
-            local item = M.recognize(state, text)
+            local item = M.recognize(state, text, cache)
 
             if item then
                 local line = row + i - skip - 1
@@ -264,7 +300,7 @@ function M.find(buf, state, direction, current)
     if current then
         row = api.nvim_win_get_cursor(0)[1] - 1
     elseif state.selected then
-        row = api.nvim_buf_get_extmark_by_id(buf, ns, state.selected, {})[1]
+        row = api.nvim_buf_get_extmark_by_id(buf, ns, state.selected)[1]
     end
 
     local first, last
@@ -296,14 +332,14 @@ function M.select(buf, state, id)
         return
     end
 
-    local pos = api.nvim_buf_get_extmark_by_id(buf, ns, id, {})
+    local pos = api.nvim_buf_get_extmark_by_id(buf, ns, id)
 
     if #pos == 0 then
         return
     end
 
-    api.nvim_buf_clear_namespace(buf, selected, 0, -1)
     api.nvim_buf_set_extmark(buf, selected, pos[1], 0, {
+        id = 1,
         line_hl_group = "ShoutSelected",
     })
 

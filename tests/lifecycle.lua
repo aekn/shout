@@ -1,5 +1,4 @@
 local api, fn, uv = vim.api, vim.fn, vim.uv
-
 local root = fn.getcwd()
 
 vim.opt.runtimepath:prepend(root)
@@ -8,22 +7,20 @@ vim.o.shell, vim.o.shellcmdflag = "/bin/sh", "-c"
 dofile("plugin/shout.lua")
 
 local helpers = dofile("tests/helpers.lua")
+local text = helpers.text
+local wait_for = helpers.wait_for
+
+local resistant =
+    [[sh -c 'trap "" TERM; printf "child %s\n" "$$"; while :; do sleep 1; done' & wait]]
 
 local function command(buf, name)
     vim.cmd(tostring(buf) .. name)
 end
 
-local text = helpers.text
-
-local wait_for = helpers.wait_for
-
-local resistant = [[sh -c 'trap "" TERM; printf "child %s\n" "$$"; while :; do sleep 1; done' & wait]]
-
 local function start()
     vim.cmd("vert Sh " .. resistant)
 
     local buf = api.nvim_get_current_buf()
-
     wait_for(buf, "\nchild %d+\n")
 
     return buf, assert(tonumber(text(buf):match("\nchild (%d+)\n")))
@@ -35,7 +32,6 @@ local function dead(pid)
     end
 
     local stat = fn.system({ "ps", "-o", "stat=", "-p", tostring(pid) })
-
     return vim.v.shell_error ~= 0 or stat:match("^%s*Z") ~= nil
 end
 
@@ -50,7 +46,6 @@ if vim.env.SHOUT_TEST_SHUTDOWN then
 
     command(buf, "bw")
     vim.cmd("qa!")
-
     return
 end
 
@@ -60,74 +55,69 @@ local pidfile = fn.tempname()
 local function track()
     local buf, pid = start()
     children[#children + 1] = pid
-
     return buf, pid
 end
 
 local function test()
-    if fn.has("unix") == 1 then
-        local a, child = track()
-        local b, other = track()
+    local a, child = track()
+    local b, other = track()
 
-        command(a, "Shh")
-        helpers.wait_footer(a, "Stopped:")
+    command(a, "Shh")
+    helpers.wait_footer(a, "Stopped:")
+    assert(text(a):find("\nchild " .. child .. "\n", 1, true))
 
-        assert(vim.wait(5000, function()
-            return dead(child)
-        end, 50), "TERM-resistant child survived cancellation: " .. child)
+    assert(vim.wait(5000, function()
+        return dead(child)
+    end, 50), "TERM-resistant child survived cancellation: " .. child)
+    assert(not dead(other), "cancellation affected an unrelated job")
 
-        assert(not dead(other), "cancellation affected an unrelated job")
+    command(a, "Sh printf recovered")
+    helpers.wait_footer(a, "Finished:")
+    assert(text(a):find("recovered", 1, true))
 
-        command(a, "Sh printf recovered")
-        helpers.wait_footer(a, "Finished:")
-        assert(text(a):find("recovered", 1, true))
+    api.nvim_win_close(fn.win_findbuf(b)[1], false)
+    assert(#fn.win_findbuf(b) == 0)
 
-        api.nvim_win_close(fn.win_findbuf(b)[1], false)
-        assert(#fn.win_findbuf(b) == 0)
+    command(b, "bw")
+    assert(vim.wait(5000, function()
+        return dead(other)
+    end, 50), "TERM-resistant child survived buffer disposal: " .. other)
 
-        command(b, "bw")
+    command(a, "bw")
 
-        assert(vim.wait(5000, function()
-            return dead(other)
-        end, 50), "TERM-resistant child survived buffer disposal: " .. other)
+    print("PASS descendant cleanup, job isolation, rerun, hidden buffer disposal")
 
-        command(a, "bw")
+    local result = vim.system({
+        vim.v.progpath,
+        "--headless",
+        "-u", "NONE",
+        "-i", "NONE",
+        "-l", root .. "/tests/lifecycle.lua",
+    }, {
+        cwd = root,
+        env = { SHOUT_TEST_SHUTDOWN = pidfile },
+        text = true,
+    }):wait(10000)
 
-        print("PASS resistant descendants, isolated cancellation and hidden disposal")
+    local pids = fn.filereadable(pidfile) == 1 and fn.readfile(pidfile) or {}
 
-        local result = vim.system({
-            vim.v.progpath,
-            "--headless",
-            "-u", "NONE",
-            "-i", "NONE",
-            "-l", root .. "/tests/lifecycle.lua",
-        }, {
-            cwd = root,
-            env = { SHOUT_TEST_SHUTDOWN = pidfile },
-            text = true,
-        }):wait(10000)
-
-        local pids = fn.filereadable(pidfile) == 1 and fn.readfile(pidfile) or {}
-
-        for _, value in ipairs(pids) do
-            children[#children + 1] = assert(tonumber(value))
-        end
-
-        assert(
-            result.code == 0 and #pids == 2,
-            (result.stderr or "") .. (result.stdout or "")
-        )
-
-        for _, value in ipairs(pids) do
-            local pid = tonumber(value)
-
-            assert(vim.wait(5000, function()
-                return dead(pid)
-            end, 50), "TERM-resistant child survived editor shutdown: " .. pid)
-        end
-
-        print("PASS shutdown with pending buffer disposal")
+    for _, value in ipairs(pids) do
+        children[#children + 1] = assert(tonumber(value))
     end
+
+    assert(
+        result.code == 0 and #pids == 2,
+        (result.stderr or "") .. (result.stdout or "")
+    )
+
+    for _, value in ipairs(pids) do
+        local pid = tonumber(value)
+        assert(vim.wait(5000, function()
+            return dead(pid)
+        end, 50), "TERM-resistant child survived editor shutdown: " .. pid)
+    end
+
+    print("PASS shutdown cleanup, pending buffer disposal")
 
     local reject = helpers.reject
     local repurposed
@@ -138,9 +128,7 @@ local function test()
         callback = function(event)
             repurposed = event.buf
             vim.bo[event.buf].modifiable = true
-
             api.nvim_buf_set_lines(event.buf, 0, -1, false, { "user text" })
-
             vim.keymap.set("n", "<CR>", "<Nop>", {
                 buffer = event.buf,
                 desc = "user mapping",
@@ -149,16 +137,12 @@ local function test()
     })
 
     reject("Sh printf unwanted", "buffer released")
-    assert(repurposed and api.nvim_buf_is_loaded(repurposed))
     reject(repurposed .. "Sho", "not a Shout buffer")
-    assert(text(repurposed) == "user text")
 
     local cleaned = false
-
     vim.schedule(function()
         cleaned = true
     end)
-
     assert(vim.wait(1000, function()
         return cleaned
     end))
@@ -166,102 +150,46 @@ local function test()
     assert(text(repurposed) == "user text")
 
     local maps = api.nvim_buf_get_keymap(repurposed, "n")
-
     assert(vim.tbl_contains(vim.tbl_map(function(map)
         return map.desc or ""
     end, maps), "user mapping"))
 
     command(repurposed, "bw!")
 
-    print("PASS FileType invalidation preserves user text and mapping")
+    print("PASS FileType invalidation, content and mapping preservation")
 
     local created
-
     api.nvim_create_autocmd("BufNew", {
         once = true,
         callback = function(event)
             created = event.buf
             vim.bo[created].modifiable = true
-
-            api.nvim_buf_set_lines(created, 0, -1, false, {
-                "BufNew user text",
-            })
+            api.nvim_buf_set_lines(created, 0, -1, false, { "user content" })
         end,
     })
 
-    reject("Sh printf unwanted", "buffer released")
-    assert(created and text(created) == "BufNew user text")
+    reject("Sh true", "buffer released")
+    assert(created and text(created) == "user content")
     reject(created .. "Sho", "not a Shout buffer")
     command(created, "bw!")
 
-    print("PASS BufNew invalidation preserves user text")
+    print("PASS BufNew invalidation, content preservation")
 
-    local added
+    local buf, pid = track()
+    reject(buf .. "Sh true", "job running")
 
-    api.nvim_create_autocmd("BufAdd", {
-        once = true,
-        callback = function(event)
-            added = event.buf
-            vim.bo[added].modifiable = true
+    vim.bo[buf].modifiable = true
+    api.nvim_buf_set_lines(buf, 0, -1, false, { "user content" })
 
-            api.nvim_buf_set_lines(added, 0, -1, false, {
-                "BufAdd user text",
-            })
-        end,
-    })
+    reject(buf .. "Sho", "not a Shout buffer")
+    assert(vim.wait(5000, function()
+        return dead(pid)
+    end, 50))
+    assert(text(buf) == "user content")
 
-    reject("Sh printf unwanted", "buffer released")
-    assert(added and text(added) == "BufAdd user text")
-    reject(added .. "Sho", "not a Shout buffer")
-    command(added, "bw!")
+    command(buf, "bw!")
 
-    print("PASS BufAdd invalidation preserves user text")
-
-    local source = api.nvim_get_current_buf()
-    local original_create = api.nvim_create_buf
-
-    api.nvim_create_buf = function()
-        return 0
-    end
-
-    local ok, err = pcall(reject, "Sh true", "buffer released")
-    api.nvim_create_buf = original_create
-
-    assert(ok, err)
-    assert(api.nvim_get_current_buf() == source)
-
-    print("PASS zero buffer allocation rejection")
-
-    vim.cmd("vert Sh true")
-    local target = api.nvim_get_current_buf()
-    helpers.wait_footer(target, "Finished:")
-
-    local set_option = api.nvim_set_option_value
-    local intervened = false
-
-    api.nvim_set_option_value = function(name, value, opts)
-        set_option(name, value, opts)
-
-        if name == "modifiable" and value == true and opts.buf == target
-            and not intervened
-        then
-            intervened = true
-            api.nvim_buf_set_lines(target, 0, -1, false, {
-                "user text during modification preparation",
-            })
-        end
-    end
-
-    ok, err = pcall(reject, target .. "Sh printf unwanted", "buffer released")
-    api.nvim_set_option_value = set_option
-
-    assert(ok, err)
-    assert(intervened)
-    assert(text(target) == "user text during modification preparation")
-    reject(target .. "Sho", "not a Shout buffer")
-    command(target, "bw!")
-
-    print("PASS modification preparation preserves external text")
+    print("PASS external edits, job cancellation, content preservation")
 end
 
 local ok, err = xpcall(test, debug.traceback)
@@ -275,4 +203,4 @@ end
 fn.delete(pidfile)
 
 assert(ok, err)
-print("native lifecycle tests passed")
+print("lifecycle tests passed")

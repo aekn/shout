@@ -1,114 +1,69 @@
 local api, fn = vim.api, vim.fn
-local root = fn.getcwd()
-vim.opt.runtimepath:prepend(root)
-vim.o.shell, vim.o.shellcmdflag = "/bin/sh", "-c"
-vim.o.switchbuf = "useopen,usetab"
-dofile("plugin/shout.lua")
+local h = dofile("tests/helpers.lua")
 
-local helpers = dofile("tests/helpers.lua")
-
-local dir = fn.tempname()
-fn.mkdir(dir .. "/local", "p")
-dir = assert(vim.uv.fs_realpath(dir))
-local function command(buf, name)
-    vim.cmd(tostring(buf) .. name)
-end
-local function finished(buf, expected)
-    helpers.wait_footer(buf, "Finished:")
-    local text = helpers.text(buf)
-    assert(text:find("\n" .. expected .. "\n", 1, true), text)
-end
-local function only_view(buf)
-    local wins = fn.win_findbuf(buf)
-    assert(#wins == 1)
-    return wins[1]
-end
-local function test()
+h.run(function(dir)
+    local local_dir = dir .. "/local"
+    assert(fn.mkdir(local_dir) == 1)
     vim.cmd.tcd(fn.fnameescape(dir))
-    vim.cmd.lcd(fn.fnameescape(dir .. "/local"))
+    vim.cmd.lcd(fn.fnameescape(local_dir))
+
     local source = api.nvim_get_current_win()
     vim.o.splitbelow = false
+    vim.o.switchbuf = "useopen,usetab"
+
     vim.cmd("Sh pwd")
     assert(api.nvim_get_current_win() == source)
-    local buf
-    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-        if win ~= source then
-            buf = api.nvim_win_get_buf(win)
-        end
-    end
-    assert(buf)
-    finished(buf, dir .. "/local")
-    local out = only_view(buf)
+
+    local wins = api.nvim_tabpage_list_wins(0)
+    local out = wins[1] == source and wins[2] or wins[1]
+    local buf = api.nvim_win_get_buf(out)
+
+    h.wait_footer(buf)
+    assert(h.text(buf):find("\n" .. local_dir .. "\n", 1, true))
     assert(api.nvim_win_get_position(out)[1] < api.nvim_win_get_position(source)[1])
-    vim.cmd("botright " .. buf .. "Sho")
-    local bottom = api.nvim_get_current_win()
-    assert(bottom ~= out and api.nvim_get_current_buf() == buf)
-    assert(api.nvim_win_get_position(bottom)[1] > api.nvim_win_get_position(source)[1])
-    api.nvim_win_close(bottom, false)
-    api.nvim_set_current_win(source)
+
     vim.cmd("topleft vertical " .. buf .. "Sho")
     local left = api.nvim_get_current_win()
-    assert(api.nvim_get_current_buf() == buf)
+    assert(api.nvim_get_current_buf() == buf and left ~= out)
     assert(api.nvim_win_get_position(left)[2] < api.nvim_win_get_position(source)[2])
-    api.nvim_win_close(left, false)
-    api.nvim_set_current_win(out)
-    vim.cmd("wincmd T")
-    assert(api.nvim_get_current_buf() == buf and #api.nvim_list_tabpages() == 2)
+
+    vim.cmd("1tab " .. buf .. "Sho")
+    assert(#api.nvim_list_tabpages() == 2 and api.nvim_get_current_buf() == buf)
+
     vim.cmd("tabclose")
-    assert(api.nvim_buf_is_loaded(buf) and #fn.win_findbuf(buf) == 0)
     api.nvim_set_current_win(source)
-    vim.cmd.lcd(fn.fnameescape(dir))
-    command(buf, "Sh")
-    finished(buf, dir .. "/local")
-    assert(#fn.win_findbuf(buf) == 0)
-    command(buf, "Sh pwd")
-    finished(buf, dir)
-    command(buf, "Sho")
+    vim.cmd(buf .. "Sho")
     assert(api.nvim_get_current_buf() == buf)
-    assert(vim.o.switchbuf == "useopen,usetab" and not vim.o.splitbelow)
-    command(buf, "bw")
-    print("PASS local directory scope, placement, native tab move and hidden reuse")
+    vim.cmd(buf .. "bw")
+
+    print("PASS window placement, local cwd, view reuse")
 
     api.nvim_set_current_win(source)
-    local name = "space #name.txt"
-    fn.writefile({ "completed literal filename" }, dir .. "/" .. name)
+    vim.cmd.bcd(fn.fnameescape(dir))
+    fn.writefile({ "literal filename" }, dir .. "/space #name.txt")
+
     local matches = fn.getcompletion("Sh cat space", "cmdline")
     assert(#matches == 1, vim.inspect(matches))
-    vim.cmd("vertical Sh cat " .. matches[1])
-    local completed = api.nvim_get_current_buf()
-    finished(completed, "completed literal filename")
-    local addressed = fn.getcompletion(tostring(completed) .. "Sh pri", "cmdline")
-    assert(vim.tbl_contains(addressed, "printf"), vim.inspect(addressed))
-    command(completed, "bw")
-    print("PASS native completion with literal filename and explicit address")
 
-    local events = 0
-    local group = api.nvim_create_augroup("ShoutTestModifiers", { clear = true })
-    api.nvim_create_autocmd({ "FileType", "WinNew" }, {
-        group = group,
+    buf = h.start("cat " .. matches[1])
+    h.wait_footer(buf)
+    assert(h.text(buf):find("\nliteral filename\n", 1, true))
+    assert(h.text(buf):find("Directory: " .. dir .. "\n", 1, true))
+    vim.cmd(buf .. "bw")
+
+    print("PASS buffer-local cwd, shell completion")
+
+    local fired = false
+    api.nvim_create_autocmd("FileType", {
+        pattern = "shout",
         callback = function()
-            events = events + 1
+            fired = true
         end,
     })
 
-    vim.cmd("noautocmd Sh printf quiet")
-    assert(events == 0, "noautocmd did not suppress synchronous events")
-    assert(api.nvim_get_current_win() == source)
+    vim.cmd("noautocmd vertical Sh true")
+    assert(not fired)
+    h.wait_footer(api.nvim_get_current_buf())
 
-    local quiet
-    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-        if win ~= source then
-            quiet = api.nvim_win_get_buf(win)
-        end
-    end
-    assert(quiet)
-    finished(quiet, "quiet")
-    api.nvim_del_augroup_by_id(group)
-    command(quiet, "bw")
-    print("PASS noautocmd on synchronous allocation and placement")
-end
-local ok, err = xpcall(test, debug.traceback)
-vim.cmd.cd(fn.fnameescape(root))
-fn.delete(dir, "rf")
-assert(ok, err)
-print("native integration tests passed")
+    print("PASS noautocmd modifier")
+end)

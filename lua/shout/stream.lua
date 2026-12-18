@@ -8,15 +8,17 @@ function M.new()
     return { text = "" }
 end
 
-local function push(s, text)
+local function push(s, text, first, last)
     local room = limit - #s.text
 
-    if #text > room then
+    if last - first + 1 > room then
         s.truncated = true
-        text = text:sub(1, room)
+        last = first + room - 1
     end
 
-    s.text = s.text .. text
+    if first <= last then
+        s.text = s.text .. text:sub(first, last)
+    end
 end
 
 local function consume(s, text)
@@ -66,7 +68,7 @@ local function consume(s, text)
             local next_control = text:find(control, i)
             local last = next_control and next_control - 1 or #text
 
-            push(s, text:sub(i, last))
+            push(s, text, i, last)
             i = last
         end
 

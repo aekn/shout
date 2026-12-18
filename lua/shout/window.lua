@@ -67,47 +67,43 @@ function M.show(buf, mods, focus)
 
     local origin = api.nvim_get_current_win()
     local original_buf = api.nvim_get_current_buf()
-    local existing = {}
+    local existing = api.nvim_list_wins()
 
-    for _, win in ipairs(api.nvim_list_wins()) do
-        existing[win] = true
-    end
-
-    api.nvim_cmd({ cmd = "split", mods = mods }, {})
+    api.nvim_cmd({ cmd = "split", mods = mods })
 
     local win = api.nvim_get_current_win()
 
-    if existing[win] then
+    if vim.tbl_contains(existing, win) then
         error("cannot open window", 0)
     end
 
-    local ok, err = pcall(function()
-        if api.nvim_win_get_buf(win) ~= original_buf then
-            error("cannot open window", 0)
+    local ok, err
+
+    if displays(win, original_buf, true) then
+        ok, err = pcall(api.nvim_win_set_buf, win, buf)
+
+        if ok and displays(win, buf, true) then
+            return
         end
+    end
 
-        api.nvim_win_set_buf(win, buf)
+    if api.nvim_win_is_valid(win) then
+        local shown = api.nvim_win_get_buf(win)
 
-        if not displays(win, buf, true) then
-            error("cannot open window", 0)
+        if shown == buf or shown == original_buf then
+            pcall(api.nvim_win_close, win, false)
         end
-    end)
+    end
 
-    if not ok then
-        if api.nvim_win_is_valid(win) then
-            local shown = api.nvim_win_get_buf(win)
+    if api.nvim_win_is_valid(origin) then
+        pcall(api.nvim_set_current_win, origin)
+    end
 
-            if shown == buf or shown == original_buf then
-                pcall(api.nvim_win_close, win, false)
-            end
-        end
-
-        if api.nvim_win_is_valid(origin) then
-            pcall(api.nvim_set_current_win, origin)
-        end
-
+    if ok == false then
         error(err, 0)
     end
+
+    error("cannot open window", 0)
 end
 
 function M.capture(buf)
@@ -204,8 +200,10 @@ function M.jump(item, preferred, mods)
     if not suitable(win, dest, mods) then
         win = nil
 
-        for _, candidate in ipairs(api.nvim_tabpage_list_wins(0)) do
-            if api.nvim_win_get_buf(candidate) == dest
+        local tab = api.nvim_get_current_tabpage()
+
+        for _, candidate in ipairs(vim.fn.win_findbuf(dest)) do
+            if api.nvim_win_get_tabpage(candidate) == tab
                 and suitable(candidate, dest, mods)
             then
                 win = candidate
@@ -242,7 +240,7 @@ function M.jump(item, preferred, mods)
                 cmd = "buffer",
                 args = { tostring(dest) },
                 mods = switch_mods,
-            }, {})
+            })
         end
     else
         win = api.nvim_open_win(dest, true, {

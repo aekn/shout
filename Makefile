@@ -1,15 +1,16 @@
 NVIM_BIN ?= nvim
+NVIM = $(NVIM_BIN) --headless -u NONE -i NONE
 
 .PHONY: test bench
 
 test:
-	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/syntax.lua
-	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/stream.lua
-	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/core.lua
-	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/navigation.lua
-	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/output.lua
-	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/lifecycle.lua
-	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/integration.lua
+	$(NVIM) -l tests/syntax.lua
+	$(NVIM) -l tests/stream.lua
+	$(NVIM) -l tests/core.lua
+	$(NVIM) -l tests/navigation.lua
+	$(NVIM) -l tests/output.lua
+	$(NVIM) -l tests/lifecycle.lua
+	$(NVIM) -l tests/integration.lua
 
 bench:
-	$(NVIM_BIN) --headless -u NONE -i NONE -l tests/benchmark.lua
+	$(NVIM) -l tests/benchmark.lua

@@ -7,4 +7,4 @@ for _, dir in ipairs({ "lua", "plugin", "tests" }) do
     end
 end
 
-print("syntax checks: " .. count .. " files passed")
+print("PASS syntax (" .. count .. " files)")

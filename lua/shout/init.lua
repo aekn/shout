@@ -18,17 +18,25 @@ local function diagnostic(buf, reason)
 end
 
 local function message(buf, reason)
-    api.nvim_echo({ { diagnostic(buf, reason), "ErrorMsg" } }, true, {})
+    api.nvim_echo({ { diagnostic(buf, reason), "ErrorMsg" } }, true)
 end
 
 local function reject(buf, reason)
     api.nvim_echo({ { diagnostic(buf, reason) } }, true, { err = true })
 end
 
-local function owns(buf, run)
+local function owned_entry(buf, run)
     local entry = buffers[buf]
 
-    return entry and entry.run == run and api.nvim_buf_is_loaded(buf)
+    if entry and entry.run == run and api.nvim_buf_is_loaded(buf) then
+        return entry
+    end
+end
+
+local function dispose_job(buf, handle)
+    job.dispose(handle, function(err)
+        message(buf, err)
+    end)
 end
 
 local function release(buf, entry)
@@ -42,18 +50,10 @@ local function release(buf, entry)
     entry.run = nil
 
     if handle then
-        job.disown(handle)
+        dispose_job(buf, handle)
     end
 
     vim.schedule(function()
-        if handle then
-            local ok, err = job.cancel(handle)
-
-            if not ok then
-                message(buf, err)
-            end
-        end
-
         if api.nvim_buf_is_valid(buf) then
             for _, map in ipairs(api.nvim_buf_get_keymap(buf, "n")) do
                 if entry.follow_mapping
@@ -105,11 +105,13 @@ local function resolve(address)
         return nil, "buffer address required"
     end
 
-    if not lookup(address) then
+    local entry = lookup(address)
+
+    if not entry then
         return nil, "not a Shout buffer"
     end
 
-    return address
+    return entry
 end
 
 local function allocate(run)
@@ -154,60 +156,60 @@ local function allocate(run)
     local entry = { run = run }
     buffers[buf] = entry
 
-    return buf
+    return buf, entry
 end
 
-local function guarded(buf, run, fn)
-    if not owns(buf, run) then
+local function guarded(buf, run, fn, ...)
+    local entry = owned_entry(buf, run)
+
+    if not entry then
         return
     end
 
-    local entry = buffers[buf]
-    local ok, err = pcall(fn, entry)
+    local ok, err = pcall(fn, buf, entry, ...)
 
     if not ok then
-        release(buf, entry)
-        message(buf, tostring(err))
+        if entry.run == run then
+            release(buf, entry)
+        end
+
+        message(buf, err)
+    end
+end
+
+local function finish(buf, entry, code, err, stopped, lines, truncated)
+    local run = entry.run
+    run.phase = "finishing"
+    run.job = nil
+
+    if lines then
+        buffer.append(buf, entry, lines, "", truncated)
+    end
+
+    if not owned_entry(buf, run) then
+        return
+    end
+
+    local elapsed = (vim.uv.hrtime() - run.started) / 1e9
+    buffer.finish(buf, entry, code, err, elapsed, stopped)
+
+    if owned_entry(buf, run) then
+        location.finish(run.locations)
+        run.started = nil
+        run.phase = "finished"
     end
 end
 
 local function launch(buf, run, shell)
-    local function output(lines, tail, truncated)
-        guarded(buf, run, function(entry)
-            buffer.append(buf, entry, lines, tail, truncated)
-        end)
-    end
-
-    local function finish(code, err, stopped, lines, truncated)
-        guarded(buf, run, function(entry)
-            run.phase = "finishing"
-            run.job = nil
-
-            if lines then
-                buffer.append(buf, entry, lines, "", truncated)
-            end
-
-            if not owns(buf, run) then
-                return
-            end
-
-            local elapsed = (vim.uv.hrtime() - run.started) / 1e9
-
-            buffer.finish(buf, entry, code, err, elapsed, stopped)
-
-            run.phase = "finished"
-            run.started = nil
-            location.finish(run.locations)
-        end)
-    end
-
     local handle, err = job.start(
         run.command,
         run.cwd,
         shell,
-        output,
+        function(lines, tail, truncated)
+            guarded(buf, run, buffer.append, lines, tail, truncated)
+        end,
         function(code, stopped, cleanup, lines, truncated)
-            finish(code, nil, stopped, lines, truncated)
+            guarded(buf, run, finish, code, nil, stopped, lines, truncated)
 
             if cleanup then
                 message(buf, cleanup)
@@ -216,23 +218,16 @@ local function launch(buf, run, shell)
     )
 
     if not handle then
-        finish(nil, err)
+        guarded(buf, run, finish, nil, err)
         return nil, err
     end
 
-    if not owns(buf, run) then
-        job.disown(handle)
-
-        local stopped, reason = job.cancel(handle)
-
-        if not stopped then
-            message(buf, reason)
-        end
-
+    if not owned_entry(buf, run) then
+        dispose_job(buf, handle)
         return nil, "buffer released"
     end
 
-    if run.phase ~= "finished" then
+    if run.phase == "preparing" then
         run.job = handle
         run.phase = "running"
     end
@@ -240,21 +235,53 @@ local function launch(buf, run, shell)
     return true
 end
 
+local function prepare(buf, entry, create, mods, placement)
+    local run = entry.run
+
+    if create then
+        attach(buf, entry)
+
+        entry.follow_mapping = function()
+            M.follow(buf)
+        end
+
+        vim.keymap.set("n", "<CR>", entry.follow_mapping, {
+            buffer = buf,
+            desc = "Follow source location",
+        })
+
+        buffer.initialize(buf, entry)
+    end
+
+    if not owned_entry(buf, run) then
+        error("buffer released", 0)
+    end
+
+    if create or placement then
+        window.show(buf, mods, placement)
+    end
+
+    if not owned_entry(buf, run) then
+        error("buffer released", 0)
+    end
+end
+
 local function execute(address, args)
     local fresh = args.args:find("%S") ~= nil
     local placement = window.placement(args.smods)
     local create = fresh and address == nil
-    local buf, reason
+    local buf, entry = address, nil
 
     if not create then
-        buf, reason = resolve(address)
+        local reason
+        entry, reason = resolve(buf)
 
-        if not buf then
-            return nil, reason, address
+        if not entry then
+            return nil, reason, buf
         end
     end
 
-    local previous = buf and buffers[buf].run
+    local previous = entry and entry.run
 
     if previous and previous.phase ~= "finished" then
         local reason = previous.phase == "running"
@@ -276,47 +303,19 @@ local function execute(address, args)
     local shell = config.shell
 
     if create then
-        buf, reason = allocate(run)
+        buf, entry = allocate(run)
 
         if not buf then
-            return nil, reason
+            return nil, entry
         end
+    else
+        entry.run = run
     end
 
-    local entry = buffers[buf]
-    entry.run = run
-
-    local ok, err = pcall(function()
-        if create then
-            attach(buf, entry)
-
-            entry.follow_mapping = function()
-                M.follow(buf)
-            end
-
-            vim.keymap.set("n", "<CR>", entry.follow_mapping, {
-                buffer = buf,
-                desc = "Follow source location",
-            })
-
-            buffer.initialize(buf, entry)
-        end
-
-        if not owns(buf, run) then
-            error("buffer released", 0)
-        end
-
-        if create or placement then
-            window.show(buf, args.smods, placement)
-        end
-
-        if not owns(buf, run) then
-            error("buffer released", 0)
-        end
-    end)
+    local ok, err = pcall(prepare, buf, entry, create, args.smods, placement)
 
     if not ok then
-        if owns(buf, run) then
+        if owned_entry(buf, run) then
             if create then
                 release(buf, entry)
                 pcall(api.nvim_buf_delete, buf, { force = true })
@@ -332,11 +331,14 @@ local function execute(address, args)
     ok, err = pcall(buffer.begin, buf, entry)
 
     if not ok then
-        release(buf, entry)
+        if entry.run == run then
+            release(buf, entry)
+        end
+
         return nil, tostring(err), buf
     end
 
-    if not owns(buf, run) then
+    if not owned_entry(buf, run) then
         return nil, "buffer released", buf
     end
 
@@ -345,8 +347,8 @@ local function execute(address, args)
     return ok, err, buf
 end
 
-local function navigate(buf, direction, mods)
-    local run = buffers[buf].run
+local function navigate(buf, entry, direction, mods)
+    local run = entry.run
 
     if run.phase == "preparing" or run.phase == "finishing" then
         return nil, "run " .. run.phase
@@ -368,7 +370,7 @@ local function navigate(buf, direction, mods)
         return nil, tostring(win)
     end
 
-    if not owns(buf, run) then
+    if not owned_entry(buf, run) then
         return nil, "location released"
     end
 
@@ -391,11 +393,17 @@ local function navigate(buf, direction, mods)
 end
 
 function M.follow(buf)
-    if api.nvim_get_current_buf() ~= buf or not lookup(buf) then
+    if api.nvim_get_current_buf() ~= buf then
         return
     end
 
-    local ok, err = navigate(buf, 0)
+    local entry = lookup(buf)
+
+    if not entry then
+        return
+    end
+
+    local ok, err = navigate(buf, entry, 0)
 
     if not ok then
         message(buf, err)
@@ -418,10 +426,12 @@ function M.command(name, args)
     if name == "Sh" then
         ok, err, buf = execute(address, args)
     else
-        buf, err = resolve(address)
+        buf = address
+        local entry
+        entry, err = resolve(buf)
 
-        if buf then
-            local run = buffers[buf].run
+        if entry then
+            local run = entry.run
 
             if name == "Sho" and run.phase == "preparing" then
                 err = "run preparing"
@@ -434,6 +444,7 @@ function M.command(name, args)
             elseif name == "Shn" or name == "Shp" then
                 ok, err = navigate(
                     buf,
+                    entry,
                     name == "Shn" and 1 or -1,
                     args.smods
                 )
@@ -442,8 +453,6 @@ function M.command(name, args)
             else
                 ok, err = job.stop(run.job)
             end
-        else
-            buf = address
         end
     end
 
@@ -484,7 +493,9 @@ function M.setup(opts)
 
     if shell ~= nil then
         assert(
-            type(shell) == "table" and vim.islist(shell) and #shell > 0,
+            type(shell) == "table"
+                and vim.islist(shell)
+                and #shell > 0,
             "shout: invalid shell"
         )
 
@@ -497,7 +508,7 @@ function M.setup(opts)
 
     config = {
         max_buffers = limit,
-        shell = vim.deepcopy(shell),
+        shell = shell and vim.list_slice(shell),
     }
 end
 

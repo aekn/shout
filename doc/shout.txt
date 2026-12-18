@@ -5,7 +5,7 @@ Shout                                                                  *shout*
 Run a shell command in the background and visit source locations in its
 output. Each Shout buffer holds the output of one run.
 
-Requires Nvim 0.12.7 or later and a Bourne-compatible shell on a Unix-like
+Requires Nvim 0.13 or later and a Bourne-compatible shell on a Unix-like
 system.
 
 ==============================================================================

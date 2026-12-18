@@ -42,17 +42,29 @@ function M.stop(job)
     return true
 end
 
-function M.disown(job)
-    job.disowned = true
-    job.output, job.exit = nil, nil
-end
-
-function M.cancel(job)
+local function cancel(job)
     if not job.id or job.stopping then
         return true
     end
 
     return M.stop(job)
+end
+
+function M.dispose(job, on_error)
+    if job.disowned then
+        return
+    end
+
+    job.disowned = true
+    job.output, job.exit = nil, nil
+
+    vim.schedule(function()
+        local ok, err = cancel(job)
+
+        if not ok then
+            on_error(err)
+        end
+    end)
 end
 
 local function launch_error(value)
@@ -72,7 +84,7 @@ function M.start(command, cwd, shell, output, exit)
     local script = "exec 2>&1\n" .. command
 
     if shell then
-        script = vim.list_extend(vim.deepcopy(shell), { script })
+        script = vim.list_extend(vim.list_slice(shell), { script })
     end
 
     local job = { output = output, exit = exit }
@@ -114,7 +126,7 @@ function M.start(command, cwd, shell, output, exit)
 
         if not notify then
             if cleanup then
-                api.nvim_echo({ { "shout: " .. cleanup, "ErrorMsg" } }, true, {})
+                api.nvim_echo({ { "shout: " .. cleanup, "ErrorMsg" } }, true)
             end
 
             return
@@ -156,12 +168,10 @@ function M.start(command, cwd, shell, output, exit)
 
     job.id = id
 
-    if fn.has("unix") == 1 then
-        local found, pid = pcall(fn.jobpid, id)
+    local found, pid = pcall(fn.jobpid, id)
 
-        if found and pid > 0 then
-            job.pid = pid
-        end
+    if found and pid > 0 then
+        job.pid = pid
     end
 
     active[job] = true
@@ -173,14 +183,13 @@ api.nvim_create_autocmd("VimLeavePre", {
         closing = true
 
         for job in pairs(active) do
-            local ok, err = M.cancel(job)
+            local ok, err = cancel(job)
             local cleanup = kill_group(job)
 
             if cleanup or not ok then
                 api.nvim_echo(
                     { { "shout: " .. (cleanup or err), "ErrorMsg" } },
-                    true,
-                    {}
+                    true
                 )
             end
         end

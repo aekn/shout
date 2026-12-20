@@ -1,12 +1,14 @@
-local api = vim.api
+local api, fn = vim.api, vim.fn
 
 local M = {}
 
 function M.placement(mods)
-    return mods.vertical
+    return mods ~= nil and (
+        mods.vertical
         or mods.horizontal
         or mods.split ~= ""
         or mods.tab >= 0
+    )
 end
 
 local function displays(win, buf, focus)
@@ -16,7 +18,7 @@ local function displays(win, buf, focus)
         and (not focus or api.nvim_get_current_win() == win)
 end
 
-local function find(buf)
+function M.find(buf, tab_only)
     local current = api.nvim_get_current_win()
 
     if api.nvim_win_get_buf(current) == buf then
@@ -26,7 +28,7 @@ local function find(buf)
     local tab = api.nvim_get_current_tabpage()
     local other
 
-    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    for _, win in ipairs(fn.win_findbuf(buf)) do
         if api.nvim_win_get_tabpage(win) == tab then
             return win
         end
@@ -34,16 +36,17 @@ local function find(buf)
         other = other or win
     end
 
-    return other
+    return not tab_only and other or nil
 end
 
-function M.show(buf, mods, focus)
+function M.show(buf, mods, focus, check)
     if not M.placement(mods) then
-        local win = find(buf)
+        local win = M.find(buf)
 
         if win then
-            if focus then
+            if focus and api.nvim_get_current_win() ~= win then
                 api.nvim_set_current_win(win)
+                check()
 
                 if not displays(win, buf, true) then
                     error("cannot open window", 0)
@@ -55,8 +58,10 @@ function M.show(buf, mods, focus)
 
         local opened = api.nvim_open_win(buf, focus, {
             vertical = false,
-            noautocmd = mods.noautocmd,
+            noautocmd = mods and mods.noautocmd or false,
         })
+
+        check()
 
         if not displays(opened, buf, focus) then
             error("cannot open window", 0)
@@ -65,22 +70,24 @@ function M.show(buf, mods, focus)
         return
     end
 
-    local origin = api.nvim_get_current_win()
-    local original_buf = api.nvim_get_current_buf()
-    local existing = api.nvim_list_wins()
+    local origin_win = api.nvim_get_current_win()
+    local origin_buf = api.nvim_get_current_buf()
+    local existing_wins = api.nvim_list_wins()
 
     api.nvim_cmd({ cmd = "split", mods = mods })
+    check()
 
     local win = api.nvim_get_current_win()
 
-    if vim.tbl_contains(existing, win) then
+    if vim.tbl_contains(existing_wins, win) then
         error("cannot open window", 0)
     end
 
     local ok, err
 
-    if displays(win, original_buf, true) then
+    if displays(win, origin_buf, true) then
         ok, err = pcall(api.nvim_win_set_buf, win, buf)
+        check()
 
         if ok and displays(win, buf, true) then
             return
@@ -90,13 +97,13 @@ function M.show(buf, mods, focus)
     if api.nvim_win_is_valid(win) then
         local shown = api.nvim_win_get_buf(win)
 
-        if shown == buf or shown == original_buf then
+        if shown == buf or shown == origin_buf then
             pcall(api.nvim_win_close, win, false)
         end
     end
 
-    if api.nvim_win_is_valid(origin) then
-        pcall(api.nvim_set_current_win, origin)
+    if api.nvim_win_is_valid(origin_win) then
+        pcall(api.nvim_set_current_win, origin_win)
     end
 
     if ok == false then
@@ -106,87 +113,108 @@ function M.show(buf, mods, focus)
     error("cannot open window", 0)
 end
 
-function M.capture(buf)
-    local result = {}
-    local last = api.nvim_buf_line_count(buf)
+function M.sync(buf, win, pos)
+    if win and displays(win, buf, false) then
+        pcall(api.nvim_win_set_cursor, win, { pos[1] + 1, pos[2] })
+    end
+end
 
-    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-        local pos = api.nvim_win_get_cursor(win)
+function M.capture(buf, last)
+    local views = fn.win_findbuf(buf)
 
-        result[#result + 1] = {
+    for i, win in ipairs(views) do
+        local pos = last and api.nvim_win_get_cursor(win)
+
+        views[i] = {
             win = win,
             pos = pos,
-            follow = pos[1] == last,
+            follow = not pos or pos[1] == last,
         }
     end
 
-    return result
+    return views
 end
 
-function M.restore(buf, windows, body_start, removed, inserted, reset)
-    local last = api.nvim_buf_line_count(buf)
+function M.restore(buf, views, last, body_start, removed, inserted)
+    for _, view in ipairs(views) do
+        local win = view.win
 
-    for _, view in ipairs(windows) do
-        if displays(view.win, buf, false) then
-            local row, col = unpack(view.pos)
+        if displays(win, buf, false) then
+            if view.follow then
+                api.nvim_win_set_cursor(win, { last, 0 })
+            else
+                local row, col = unpack(view.pos)
+                local discarded = row > body_start and row <= body_start + removed
 
-            if reset or view.follow then
-                row, col = last, 0
-            elseif row > body_start then
-                row = math.max(body_start + 1, row - removed) + inserted
+                if row > body_start then
+                    row = math.max(body_start + 1, row - removed) + inserted
+                end
+
+                row = math.min(row, last)
+
+                local pos = api.nvim_win_get_cursor(win)
+
+                if discarded or pos[1] ~= row or pos[2] ~= col then
+                    api.nvim_win_set_cursor(win, { row, col })
+                end
             end
-
-            api.nvim_win_set_cursor(view.win, { math.min(row, last), col })
         end
     end
 end
 
-local function suitable(win, dest, mods)
-    if not win
-        or not api.nvim_win_is_valid(win)
-        or api.nvim_win_get_config(win).relative ~= ""
-    then
-        return false
+local function source_buffer(win)
+    if not win or fn.win_gettype(win) ~= "" then
+        return
     end
 
     local buf = api.nvim_win_get_buf(win)
 
-    if vim.bo[buf].buftype ~= "" then
-        return false
+    if vim.bo[buf].buftype == "" then
+        return buf
+    end
+end
+
+local function reusable_buffer(win, dest, mods)
+    local buf = source_buffer(win)
+
+    if not buf then
+        return
     end
 
     if buf == dest then
-        return true
+        return buf
     end
 
     if vim.wo[win].winfixbuf then
-        return false
+        return
     end
 
-    if not vim.bo[buf].modified or #vim.fn.win_findbuf(buf) > 1 then
-        return true
+    if not vim.bo[buf].modified or #fn.win_findbuf(buf) > 1 then
+        return buf
     end
 
     local hidden = vim.bo[buf].bufhidden
 
-    return hidden == "hide"
+    if hidden == "hide"
         or (hidden == "" and (vim.o.hidden or (mods and mods.hide)))
+    then
+        return buf
+    end
 end
 
 function M.source()
     local win = api.nvim_get_current_win()
-
-    return suitable(win, api.nvim_get_current_buf()) and win or nil
+    return source_buffer(win) and win or nil
 end
 
-function M.jump(item, preferred, mods)
-    local stat = vim.uv.fs_stat(item.path)
+function M.jump(loc, preferred, mods, check_location)
+    local stat = vim.uv.fs_stat(loc.filename)
 
     if not stat or stat.type ~= "file" then
-        error(item.path .. ": file not found", 0)
+        error(loc.filename .. ": file not found", 0)
     end
 
-    local dest = vim.fn.bufadd(item.path)
+    local dest = fn.bufadd(loc.filename)
 
     if dest <= 0
         or not api.nvim_buf_is_valid(dest)
@@ -195,45 +223,54 @@ function M.jump(item, preferred, mods)
         error("source buffer unavailable", 0)
     end
 
-    local win = api.nvim_get_current_win()
+    check_location()
 
-    if not suitable(win, dest, mods) then
+    local current = api.nvim_get_current_win()
+    local win = current
+    local shown = reusable_buffer(win, dest, mods)
+
+    if not shown then
         win = nil
 
         local tab = api.nvim_get_current_tabpage()
 
-        for _, candidate in ipairs(vim.fn.win_findbuf(dest)) do
+        for _, candidate in ipairs(fn.win_findbuf(dest)) do
             if api.nvim_win_get_tabpage(candidate) == tab
-                and suitable(candidate, dest, mods)
+                and reusable_buffer(candidate, dest, mods)
             then
-                win = candidate
+                win, shown = candidate, dest
                 break
             end
         end
 
-        if not win and suitable(preferred, dest, mods) then
-            win = preferred
+        if not win then
+            shown = reusable_buffer(preferred, dest, mods)
+
+            if shown then
+                win = preferred
+            end
         end
     end
 
     if win then
-        api.nvim_set_current_win(win)
+        if win ~= current then
+            api.nvim_set_current_win(win)
+            check_location()
 
-        if not suitable(win, dest, mods)
-            or api.nvim_get_current_win() ~= win
-        then
-            error("source window unavailable", 0)
+            shown = reusable_buffer(win, dest, mods)
+
+            if not shown or api.nvim_get_current_win() ~= win then
+                error("source window unavailable", 0)
+            end
         end
 
         if not (mods and mods.keepjumps) then
             vim.cmd("normal! m'")
         end
 
-        if api.nvim_get_current_buf() ~= dest then
+        if shown ~= dest then
             local switch_mods = vim.tbl_extend("force", mods or {}, {
-                hide = vim.bo[api.nvim_get_current_buf()].modified
-                    or (mods and mods.hide)
-                    or false,
+                hide = vim.bo[shown].modified or (mods and mods.hide) or false,
             })
 
             api.nvim_cmd({
@@ -249,19 +286,24 @@ function M.jump(item, preferred, mods)
         })
     end
 
-    if not displays(win, dest, true) then
-        error("source window unavailable", 0)
+    local function check_destination()
+        check_location()
+
+        if api.nvim_get_current_win() ~= win or source_buffer(win) ~= dest then
+            error("source window unavailable", 0)
+        end
     end
 
-    vim.bo[dest].buflisted = true
+    check_destination()
 
-    if not displays(win, dest, true) or vim.bo[dest].buftype ~= "" then
-        error("source window unavailable", 0)
+    if not vim.bo[dest].buflisted then
+        vim.bo[dest].buflisted = true
+        check_destination()
     end
 
-    local row = math.min(item.line, api.nvim_buf_line_count(dest))
+    local row = math.min(loc.lnum, api.nvim_buf_line_count(dest))
     local text = api.nvim_buf_get_lines(dest, row - 1, row, true)[1]
-    local col = math.min(item.col - 1, #text)
+    local col = math.min(loc.col - 1, #text)
 
     while col > 0 do
         local byte = text:byte(col + 1)
@@ -274,7 +316,6 @@ function M.jump(item, preferred, mods)
     end
 
     api.nvim_win_set_cursor(win, { row, col })
-
     return win
 end
 

@@ -1,14 +1,16 @@
 local api = vim.api
 local location = require("shout.location")
+local recognize = require("shout.recognize")
 local window = require("shout.window")
 
 local M = {}
 
 local ns = api.nvim_create_namespace("shout.metadata")
-
 local header_lines = 4
-local max_lines = 12000
-local max_bytes = 8 * 1024 * 1024
+
+local function owns_buffer(buf, entry, run)
+    return entry.run == run and api.nvim_buf_is_loaded(buf)
+end
 
 function M.initialize(buf, entry)
     local function check()
@@ -27,8 +29,10 @@ function M.initialize(buf, entry)
     }
 
     for _, opt in ipairs(options) do
-        if vim.bo[buf][opt[1]] ~= opt[2] then
-            vim.bo[buf][opt[1]] = opt[2]
+        local name, value = opt[1], opt[2]
+
+        if vim.bo[buf][name] ~= value then
+            vim.bo[buf][name] = value
             check()
         end
     end
@@ -43,44 +47,48 @@ function M.initialize(buf, entry)
     check()
 end
 
-local function edit(buf, entry, fn)
-    local run = entry.run
-
-    if not run or not api.nvim_buf_is_loaded(buf) then
-        error("buffer released", 0)
-    end
-
-    if entry.editing then
+local function update(buf, entry, fn, ...)
+    if entry.update then
         error("reentrant transcript edit", 0)
     end
 
-    entry.editing = "options"
+    entry.update = "updating"
+    fn(buf, entry, ...)
+    entry.update = nil
+end
 
+local function write(buf, entry, run, old_last, fn)
+    if entry.run ~= run then
+        return
+    end
+
+    local function set_lines(first, last, lines)
+        api.nvim_buf_set_lines(buf, first, last, true, lines)
+        return entry.run == run
+    end
+
+    local views
     local ok, err = pcall(function()
         api.nvim_set_option_value("modifiable", true, { buf = buf })
 
-        if entry.run ~= run or not api.nvim_buf_is_loaded(buf) then
-            error("buffer released", 0)
+        if not owns_buffer(buf, entry, run) then
+            return
         end
 
-        entry.editing = "writing"
-        fn(run)
+        views = window.capture(buf, old_last)
+        entry.update = "writing"
+        fn(set_lines)
     end)
 
-    entry.editing = "options"
+    entry.update = "updating"
 
     local restored, restore_err = true, nil
 
-    if entry.run == run and api.nvim_buf_is_loaded(buf) then
-        restored, restore_err = pcall(
-            api.nvim_set_option_value,
-            "modifiable",
-            false,
-            { buf = buf }
-        )
+    if owns_buffer(buf, entry, run) then
+        restored, restore_err = pcall(api.nvim_set_option_value, "modifiable", false, {
+            buf = buf,
+        })
     end
-
-    entry.editing = nil
 
     if not ok then
         error(err, 0)
@@ -88,6 +96,10 @@ local function edit(buf, entry, fn)
 
     if not restored then
         error(restore_err, 0)
+    end
+
+    if owns_buffer(buf, entry, run) then
+        return views
     end
 end
 
@@ -108,30 +120,61 @@ function M.clear(buf)
     location.clear(buf)
 end
 
-function M.begin(buf, entry)
-    edit(buf, entry, function(run)
+local function begin_transcript(buf, entry)
+    local run = entry.run
+    local lines = {
+        "Command:   " .. metadata(run.command),
+        "Directory: " .. metadata(run.cwd),
+        "Started:   " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "",
+        "",
+    }
+
+    local views = write(buf, entry, run, nil, function(set_lines)
         M.clear(buf)
 
-        local lines = {
-            "Command:   " .. metadata(run.command),
-            "Directory: " .. metadata(run.cwd),
-            "Started:   " .. os.date("%Y-%m-%d %H:%M:%S"),
-            "",
-            "",
-        }
-
-        api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+        if not set_lines(0, -1, lines) then
+            return
+        end
 
         mark(buf, 0, 0, #"Command:", "ShoutMeta")
         mark(buf, 0, #"Command:   ", #lines[1], "ShoutCommand")
         mark(buf, 1, 0, #"Directory:", "ShoutMeta")
         mark(buf, 2, 0, #"Started:", "ShoutMeta")
+    end)
 
-        window.restore(buf, window.capture(buf), header_lines, 0, 0, true)
+    if views then
+        window.restore(buf, views, #lines)
+    end
+end
+
+function M.begin(buf, entry)
+    local run = entry.run
+    update(buf, entry, begin_transcript)
+
+    if not owns_buffer(buf, entry, run) then
+        return
+    end
+
+    return api.nvim_buf_call(buf, function()
+        local ok, err = pcall(api.nvim_cmd, {
+            cmd = "bcd",
+            args = { run.cwd },
+            magic = { file = false, bar = false },
+        })
+
+        if not ok then
+            if owns_buffer(buf, entry, run) and api.nvim_get_current_buf() == buf then
+                api.nvim_cmd({ cmd = "bcd", bang = true })
+            end
+
+            return tostring(err)
+        end
     end)
 end
 
-local function retention(buf, row, lines, body_start)
+local function retention(buf, row, lines, body_start, limits)
+    local max_lines, max_bytes = limits.max_lines, limits.max_bytes
     local skip, bytes = #lines, 0
 
     while skip > 0 and #lines - skip < max_lines do
@@ -170,94 +213,127 @@ local function retention(buf, row, lines, body_start)
     return lo - body_start, 0
 end
 
-function M.append(buf, entry, lines, tail, truncated)
+local function footer(result)
+    local code, err = result.exit_code, result.error
+    local label = "Failed:"
+    local status, detail = nil, err
+
+    if not err then
+        if result.stopped then
+            label = "Stopped:"
+        elseif code == 0 then
+            label = "Finished:"
+        end
+
+        status = ("exit %d"):format(code)
+        detail = ("%s (%.2fs, %s)"):format(
+            os.date("%Y-%m-%d %H:%M:%S"), result.elapsed, status
+        )
+    end
+
+    return ("%-11s%s"):format(label, detail), label, status
+end
+
+local function append_transcript(buf, entry, row, lines, tail, truncated, result)
+    local run = entry.run
+    local body_start = header_lines + (run.trimmed and 1 or 0)
+    local removed, skip = 0, 0
+
+    if #lines > 0 then
+        removed, skip = retention(buf, row, lines, body_start, run.settings)
+    end
+
+    local insert_notice = not run.trimmed and (removed > 0 or skip > 0)
+    local inserted = insert_notice and 1 or 0
+    local start = row - removed + inserted
+    local finish = start + #lines - skip
+
+    local locs
+
+    if run.recognition and #lines > 0 then
+        local owned
+
+        if #run.settings.recognizers > 0 then
+            owned = function()
+                return owns_buffer(buf, entry, run)
+            end
+        end
+
+        locs = recognize.batch(
+            run.recognition, run.settings, lines, skip, truncated, start, owned
+        )
+
+        if entry.run ~= run then
+            return
+        end
+    end
+
+    local kept = skip > 0 and vim.list_slice(lines, skip + 1) or lines
+
+    local text, label, status
+
+    if result then
+        text, label, status = footer(result)
+        kept[#kept + 1] = ""
+        kept[#kept + 1] = text
+    else
+        kept[#kept + 1] = tail
+    end
+
+    local views = write(buf, entry, run, row + 1, function(set_lines)
+        if removed > 0 then
+            location.trim(buf, run.locations, body_start, body_start + removed)
+        end
+
+        if removed > 0 or insert_notice then
+            local prefix = insert_notice and { "[earlier output truncated]" } or {}
+
+            if not set_lines(body_start, body_start + removed, prefix) then
+                return
+            end
+        end
+
+        if not set_lines(start, -1, kept) then
+            return
+        end
+
+        location.append(buf, run.locations, locs)
+
+        if result then
+            mark(buf, finish + 1, 0, #label, "ShoutMeta")
+
+            if status then
+                local group = result.exit_code == 0 and "ShoutSuccess" or "ShoutFailure"
+
+                mark(buf, finish + 1, #text - #status - 1, #text - 1, group)
+            end
+        end
+    end)
+
+    if not views then
+        return
+    end
+
+    local last = finish + (result and 2 or 1)
+    window.restore(buf, views, last, body_start, removed, inserted)
+
+    if entry.run == run then
+        run.trimmed = run.trimmed or insert_notice
+        run.line_truncated = run.line_truncated or truncated ~= nil
+    end
+end
+
+function M.append(buf, entry, lines, tail, truncated, result)
     local row = api.nvim_buf_line_count(buf) - 1
 
-    if #lines == 0
+    if not result
+        and #lines == 0
         and api.nvim_buf_get_lines(buf, row, row + 1, true)[1] == tail
     then
         return
     end
 
-    edit(buf, entry, function(run)
-        local views = window.capture(buf)
-        local row = api.nvim_buf_line_count(buf) - 1
-        local body_start = header_lines + (run.truncated and 1 or 0)
-        local removed, skip, inserted = 0, 0, 0
-
-        if #lines > 0 then
-            removed, skip = retention(buf, row, lines, body_start)
-        end
-
-        if removed > 0 then
-            location.trim(buf, run.locations, body_start, body_start + removed)
-            api.nvim_buf_set_lines(
-                buf,
-                body_start,
-                body_start + removed,
-                false,
-                {}
-            )
-        end
-
-        if (removed > 0 or skip > 0) and not run.truncated then
-            run.truncated = true
-            inserted = 1
-
-            api.nvim_buf_set_lines(buf, header_lines, header_lines, false, {
-                "[earlier output truncated]",
-            })
-        end
-
-        local kept = {}
-
-        for i = skip + 1, #lines do
-            kept[#kept + 1] = lines[i]
-        end
-
-        kept[#kept + 1] = tail
-
-        local start = row - removed + inserted
-
-        api.nvim_buf_set_lines(buf, start, -1, false, kept)
-        location.append(buf, run.locations, lines, start, skip, truncated)
-        window.restore(buf, views, body_start, removed, inserted, false)
-    end)
-end
-
-function M.finish(buf, entry, code, err, elapsed, stopped)
-    local label = err and "Failed:"
-        or stopped and "Stopped:"
-        or code == 0 and "Finished:"
-        or "Failed:"
-
-    local status = not err and ("exit %d"):format(code) or nil
-    local detail = err or ("%s (%.2fs, %s)"):format(
-        os.date("%Y-%m-%d %H:%M:%S"),
-        elapsed,
-        status
-    )
-    local text = ("%-11s%s"):format(label, detail)
-
-    edit(buf, entry, function()
-        local views = window.capture(buf)
-        local row = api.nvim_buf_line_count(buf)
-
-        api.nvim_buf_set_lines(buf, -2, -1, false, { "", text })
-        mark(buf, row, 0, #label, "ShoutMeta")
-
-        if status then
-            mark(
-                buf,
-                row,
-                #text - #status - 1,
-                #text - 1,
-                code == 0 and "ShoutSuccess" or "ShoutFailure"
-            )
-        end
-
-        window.restore(buf, views, header_lines, 0, 0, false)
-    end)
+    update(buf, entry, append_transcript, row, lines, tail, truncated, result)
 end
 
 local function highlights()

@@ -3,28 +3,51 @@ local stream = require("shout.stream")
 
 local M = {}
 
-local active = {}
+local active_jobs = {}
 local closing = false
 
 local function kill_group(job)
     local pid = job.pid
     job.pid = nil
 
-    if pid then
-        local ok, err, name = uv.kill(-pid, "sigkill")
-
-        if not ok and name ~= "ESRCH" then
-            return err or "cannot kill process group"
-        end
+    if not pid then
+        return
     end
+
+    local ok, err, name = uv.kill(-pid, "sigkill")
+
+    if ok or name == "ESRCH" then
+        return
+    end
+
+    if name == "EPERM" and uv.os_uname().sysname == "Darwin" then
+        return
+    end
+
+    return err or "cannot kill process group"
+end
+
+local function request_stop(job)
+    local ok, accepted = pcall(fn.jobstop, job.id)
+
+    if not ok then
+        return false, "cannot stop job: " .. tostring(accepted)
+    end
+
+    if accepted ~= 1 then
+        return false
+    end
+
+    job.stopping = true
+    return true
 end
 
 function M.status(job)
-    return job and job.stopping and "job stopping" or "job running"
+    return job.stopping and "stopping" or "running"
 end
 
 function M.stop(job)
-    if not job.id then
+    if not active_jobs[job] then
         return nil, "no running job"
     end
 
@@ -32,36 +55,43 @@ function M.stop(job)
         return nil, "job stopping"
     end
 
-    local ok, accepted = pcall(fn.jobstop, job.id)
+    local accepted, err = request_stop(job)
 
-    if not ok or accepted ~= 1 then
-        return nil, "cannot stop job"
+    if not accepted then
+        return nil, err or "cannot stop job"
     end
 
-    job.stopping = true
     return true
 end
 
-local function cancel(job)
-    if not job.id or job.stopping then
-        return true
-    end
-
-    return M.stop(job)
-end
-
-function M.dispose(job, on_error)
-    if job.disowned then
+local function cancel(job, force)
+    if not active_jobs[job] then
         return
     end
 
-    job.disowned = true
-    job.output, job.exit = nil, nil
+    local accepted, err = true, nil
+
+    if not job.stopping then
+        accepted, err = request_stop(job)
+    end
+
+    if force or not accepted then
+        local cleanup = kill_group(job)
+        return err or cleanup
+    end
+end
+
+function M.dispose(job, on_error)
+    if not job.callbacks then
+        return
+    end
+
+    job.callbacks = nil
 
     vim.schedule(function()
-        local ok, err = cancel(job)
+        local err = cancel(job)
 
-        if not ok then
+        if err then
             on_error(err)
         end
     end)
@@ -76,62 +106,50 @@ local function launch_error(value)
     return executable and executable .. ": not executable" or text
 end
 
-function M.start(command, cwd, shell, output, exit)
+local function deliver(callbacks, handler, ...)
+    local ok, err = pcall(handler, callbacks, ...)
+
+    if not ok then
+        callbacks.error(err)
+    end
+
+    return ok
+end
+
+function M.start(command, cwd, shell, limit, callbacks)
     if closing then
         return nil, "editor exiting"
     end
 
-    local script = "exec 2>&1\n" .. command
+    local cmd = "exec 2>&1\n" .. command
 
     if shell then
-        script = vim.list_extend(vim.list_slice(shell), { script })
+        cmd = vim.list_extend(vim.list_slice(shell), { cmd })
     end
 
-    local job = { output = output, exit = exit }
-    output, exit = nil, nil
+    local job = { callbacks = callbacks }
+    local stdout, stderr = stream.new(limit), stream.new(limit)
 
-    local stdout, stderr = stream.new(), stream.new()
+    local function report_output(callbacks, decoder, data)
+        local lines, truncated = stream.feed(decoder, data)
+        local tail = stream.preview(stdout)
 
-    local function receive(decoder)
+        callbacks.output(lines, tail ~= "" and tail or stream.preview(stderr), truncated)
+    end
+
+    local function receiver(decoder)
         return function(_, data)
-            if not job.output or closing or (#data == 1 and data[1] == "") then
+            local callbacks = job.callbacks
+
+            if not callbacks or closing or (#data == 1 and data[1] == "") then
                 return
             end
 
-            local lines, truncated = stream.feed(decoder, data)
-            local tail = stream.preview(stdout)
-
-            job.output(
-                lines,
-                tail ~= "" and tail or stream.preview(stderr),
-                truncated
-            )
+            deliver(callbacks, report_output, decoder, data)
         end
     end
 
-    local function finish(_, code)
-        active[job] = nil
-        job.id = nil
-
-        local cleanup = (job.stopping or job.disowned) and kill_group(job)
-            or nil
-        job.pid = nil
-
-        local notify = job.exit
-        job.output, job.exit = nil, nil
-
-        if closing then
-            return
-        end
-
-        if not notify then
-            if cleanup then
-                api.nvim_echo({ { "shout: " .. cleanup, "ErrorMsg" } }, true)
-            end
-
-            return
-        end
-
+    local function report_exit(callbacks, code, cleanup)
         local lines, truncated = {}, nil
 
         for _, decoder in ipairs({ stderr, stdout }) do
@@ -147,23 +165,47 @@ function M.start(command, cwd, shell, output, exit)
             end
         end
 
-        notify(code, job.stopping, cleanup, lines, truncated)
+        callbacks.exit(
+            { exit_code = code, stopped = job.stopping == true },
+            lines, truncated, cleanup
+        )
     end
 
-    local ok, id = pcall(fn.jobstart, script, {
+    local function finish(_, code)
+        active_jobs[job] = nil
+
+        local callbacks = job.callbacks
+        job.callbacks = nil
+
+        local cleanup
+
+        if job.stopping or not callbacks then
+            cleanup = kill_group(job)
+        end
+
+        job.pid = nil
+
+        if closing then
+            return
+        end
+
+        local delivered = callbacks and deliver(callbacks, report_exit, code, cleanup)
+
+        if cleanup and not delivered then
+            api.nvim_echo({ { "shout: " .. cleanup, "ErrorMsg" } }, true)
+        end
+    end
+
+    local ok, id = pcall(fn.jobstart, cmd, {
         cwd = cwd,
         stdin = "null",
-        on_stdout = receive(stdout),
-        on_stderr = receive(stderr),
+        on_stdout = receiver(stdout),
+        on_stderr = receiver(stderr),
         on_exit = finish,
     })
 
     if not ok or id <= 0 then
         return nil, ok and "cannot start shell" or launch_error(id)
-    end
-
-    if not job.exit then
-        return job
     end
 
     job.id = id
@@ -174,7 +216,7 @@ function M.start(command, cwd, shell, output, exit)
         job.pid = pid
     end
 
-    active[job] = true
+    active_jobs[job] = true
     return job
 end
 
@@ -182,15 +224,11 @@ api.nvim_create_autocmd("VimLeavePre", {
     callback = function()
         closing = true
 
-        for job in pairs(active) do
-            local ok, err = cancel(job)
-            local cleanup = kill_group(job)
+        for job in pairs(active_jobs) do
+            local err = cancel(job, true)
 
-            if cleanup or not ok then
-                api.nvim_echo(
-                    { { "shout: " .. (cleanup or err), "ErrorMsg" } },
-                    true
-                )
+            if err then
+                api.nvim_echo({ { "shout: " .. err, "ErrorMsg" } }, true)
             end
         end
     end,

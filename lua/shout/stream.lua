@@ -1,28 +1,67 @@
 local M = {}
 
-local limit = 8192
 local marker = " [line truncated]"
 local control = "[%z\1-\8\10-\31\127]"
+local overwrite = "^[^%z\1-\8\10-\12\14-\31\127]*\r()[^%z\1-\8\10-\31\127]"
 
-function M.new()
-    return { text = "" }
+M.min_limit = #marker
+
+function M.new(limit)
+    return { text = "", limit = limit }
+end
+
+local function complete_prefix(text)
+    local i = #text
+
+    if i == 0 or text:byte(i) < 128 then
+        return text
+    end
+
+    while i > 0 and text:byte(i) >= 128 and text:byte(i) < 192 do
+        i = i - 1
+    end
+
+    local b = text:byte(i)
+    local width = b and (
+        b >= 240 and b <= 244 and 4
+        or b >= 224 and b <= 239 and 3
+        or b >= 194 and b <= 223 and 2
+        or 1
+    )
+
+    if width and #text - i + 1 < width then
+        return text:sub(1, i - 1)
+    end
+
+    return text
 end
 
 local function push(s, text, first, last)
-    local room = limit - #s.text
-
-    if last - first + 1 > room then
-        s.truncated = true
-        last = first + room - 1
+    if s.truncated then
+        return
     end
 
-    if first <= last then
+    if #s.text + last - first + 1 <= s.limit then
         s.text = s.text .. text:sub(first, last)
+        return
     end
+
+    local keep = s.limit - #marker
+    local prefix = s.text:sub(1, keep)
+    local room = keep - #prefix
+
+    s.text = complete_prefix(prefix .. text:sub(first, first + room - 1)) .. marker
+    s.truncated = true
 end
 
 local function consume(s, text)
-    local i = 1
+    if s.truncated and not s.cr and not s.escape
+        and not text:find("\r", 1, true) and not text:find("\27", 1, true)
+    then
+        return
+    end
+
+    local i, crs = 1, 0
 
     while i <= #text do
         local byte = text:byte(i)
@@ -60,6 +99,12 @@ local function consume(s, text)
             s.escape = "esc"
         elseif byte == 13 then
             s.cr = true
+            crs = crs + 1
+
+            if crs == 2 then
+                local first = text:match(overwrite, i) or text:find("[^\r]", i + 1)
+                i = (first or #text + 1) - 1
+            end
         elseif byte == 9 or (byte >= 32 and byte ~= 127) then
             if s.cr then
                 s.text, s.truncated, s.cr = "", nil, nil
@@ -76,37 +121,7 @@ local function consume(s, text)
     end
 end
 
-local function complete_prefix(text)
-    local i = #text
-
-    if i == 0 or text:byte(i) < 128 then
-        return text
-    end
-
-    while i > 0 and text:byte(i) >= 128 and text:byte(i) < 192 do
-        i = i - 1
-    end
-
-    local b = text:byte(i)
-    local width = b and (
-        b >= 240 and b <= 244 and 4
-        or b >= 224 and b <= 239 and 3
-        or b >= 194 and b <= 223 and 2
-        or 1
-    )
-
-    if width and #text - i + 1 < width then
-        return text:sub(1, i - 1)
-    end
-
-    return text
-end
-
 function M.preview(s)
-    if s.truncated then
-        return complete_prefix(s.text:sub(1, limit - #marker)) .. marker
-    end
-
     return complete_prefix(s.text)
 end
 
@@ -119,7 +134,7 @@ local function finish(s)
 end
 
 function M.flush(s)
-    if s.text ~= "" or s.truncated then
+    if s.text ~= "" then
         return finish(s)
     end
 end
@@ -132,8 +147,7 @@ function M.feed(s, data)
             and s.text == ""
             and not s.escape
             and not s.cr
-            and not s.truncated
-            and #text <= limit
+            and #text <= s.limit
             and not text:find(control)
         then
             lines[#lines + 1] = complete_prefix(text)

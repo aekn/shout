@@ -1,9 +1,10 @@
 *shout.txt*	Asynchronous shell output
 
-Shout                                                                  *shout*
+Shout								       *shout*
 
 Run a shell command in the background and visit source locations in its
-output. Each Shout buffer holds the output of one run.
+output.  For example, `:Sh make` starts a build.  Use |:Shn| to jump to the
+first location and |:Sh| to repeat the build.
 
 Requires Nvim 0.13 or later and a Bourne-compatible shell on a Unix-like
 system.
@@ -12,198 +13,213 @@ system.
 |shout-config|      |shout-api|         |shout-events|    |shout-highlights|
 
 ==============================================================================
-Commands                                                      *shout-commands*
+Commands						      *shout-commands*
 
-:Sh {command}                                                            *:Sh*
-	Run {command} in the current directory. Show the output in a new
-	horizontal split and keep focus in the current window.
+:[addr]Sh [command]							 *:Sh*
+	Run [command] in the current directory, using the default or
+	addressed buffer (|shout-addresses|).  Without [command], repeat
+	that buffer's last command in its original directory.
 
-:{addr}Sh
-	Repeat the command in its original directory.
+	Reusing a buffer replaces its output and locations.  The job in
+	that buffer must have finished.  See |shout-placement|.
 
-:{addr}Sh {command}
-	Run {command} in the current directory, reusing buffer {addr}.
+:Sh! {command}								*:Sh!*
+	Run {command} in a new buffer without changing the default.
+	An address is not allowed.
 
-	Both addressed forms replace the previous output. The run must
-	have ended. Windows and focus stay as they are unless a placement
-	modifier is given. See |shout-placement|.
+:[addr]Sho								*:Sho*
+	Enter a window showing the buffer.  Prefer the current window,
+	then one in this tab page, then one in another tab page.  If the
+	buffer is hidden, open a horizontal split and enter it.
 
-:{addr}Sho                                                              *:Sho*
-	Go to a window showing buffer {addr}. Prefer the current window,
-	then a window in this tab, then one in another tab. If the buffer
-	is hidden, open a horizontal split and enter it.
+:[addr]Shh								*:Shh*
+	Ask the job to stop.  Its output remains in the buffer.  Fails
+	if there is no running job or a stop is already pending.
 
-:{addr}Shh                                                              *:Shh*
-	Ask the job to stop. Its output stays in the buffer.
+:[addr]Shn								*:Shn*
+	Jump to the next source location.  See |shout-locations|.
 
-:{addr}Shn                                                              *:Shn*
-	Visit the next source location. See |shout-locations|.
+:[addr]Shp								*:Shp*
+	Jump to the previous source location.
 
-:{addr}Shp                                                              *:Shp*
-	Visit the previous source location.
+<CR>								  *shout-<CR>*
+	Jump to the location on the cursor line.  Local to Shout buffers.
 
-<CR>                                                              *shout-<CR>*
-	Visit the location on the cursor line. Local to Shout buffers.
+ADDRESSES						     *shout-addresses*
 
-Addresses                                                    *shout-addresses*
+[addr] is a single Shout buffer address (|:command-addr|).  If omitted,
+commands other than |:Sh!| use the default Shout buffer.
 
-{addr} is a single buffer address (|:command-addr|). Use |:ls| to list
-buffers. If `:Sh make` creates buffer 4, use `:4Shn` to visit the next
-location and `:4Sh` to repeat the command. In buffer 4, `:.Sh` repeats it.
+`:Sh {command}` creates the default if necessary.  All tab pages share it.
+No other buffer takes its place when it is released.  Without a default
+an address is required to repeat a command or to use |:Sho|, |:Shh|, |:Shn|
+or |:Shp|.
 
-Placement                                                    *shout-placement*
+Use |:ls| to find the buffer number.  If `:Sh! make` opens buffer 4, use
+`:4Shn` to visit the next location and `:4Sh` to repeat the build.  In
+buffer 4, `:.Sh` means `:4Sh`.  `:Sh` still uses the default.
 
-With a placement modifier, |:Sh| and |:Sho| open and enter a new window.
-Put the modifier before the address. >vim
+WINDOW PLACEMENT					     *shout-placement*
+
+|:Sh| and |:Sh!| show a new buffer in a horizontal split without entering it.
+Reusing a buffer leaves windows and focus unchanged, even if the buffer
+is hidden.
+
+With a placement modifier, |:Sh|, |:Sh!| and |:Sho| open and enter a new
+window.  Put the modifier before the address. >vim
 	:topleft vertical 4Sho
 	:tab 4Sho
 <
-See |:vertical|, |:horizontal|, |:aboveleft|, |:belowright|, |:topleft|,
-|:botright| and |:tab|. Splits follow 'splitbelow' and 'splitright'.
+Only these three commands accept |:vertical|, |:horizontal|, |:aboveleft|,
+|:belowright|, |:topleft|, |:botright| and |:tab|.
 
 ==============================================================================
-Shell                                                        *shout-execution*
+Shell							     *shout-execution*
 
-|:Sh| passes {command} to the shell as written, including `%`, `#`, and `|`.
-Completion applies to unquoted shell words. Each run uses the current
-shell settings and environment. See |shout-shell|.
+|:Sh| and |:Sh!| pass the rest of the command line to the shell, including
+`%`, `#` and `|`.  Completion is available for unquoted shell commands and
+file names.  Each run uses the current shell settings (|shout-shell|).
 
-The current directory is the one in effect in the invoking window. Shout
-sets the output buffer's local directory to the run directory (|:bcd|).
+The current directory is that of the invoking window.  Shout sets the
+output buffer's local directory to the job's working directory (|:bcd|).
 
-Standard input is closed. Shout collects standard output and standard
-error together, subject to shell redirections. Their relative order is
-unspecified. Use |:terminal| for interactive commands.
+Standard input is disconnected.  Shout collects standard output and
+standard error together, subject to shell redirection.  Their relative
+order is unspecified.  Use |:terminal| for interactive commands.
 
-Shout requests termination of running jobs when Nvim exits. Processes that
-leave the job's process group may survive.
+Shout tries to stop all its jobs when Nvim exits.  Processes that leave
+the job's process group may survive.
 
 ==============================================================================
-Buffers                                                        *shout-buffers*
+Buffers							       *shout-buffers*
 
-A Shout buffer is a listed, non-modifiable |scratch-buffer| with filetype
-`shout`. Its initial name is `[Shout N]`, where N is the buffer number.
-Renaming or unlisting it does not affect addressing.
+A Shout buffer is a listed |scratch-buffer| named `[Shout N]`, where N is
+the buffer number.  Its 'filetype' is `shout` and 'modifiable' is off.
+Renaming or unlisting the buffer does not change its address.
 
-Closing the last window leaves the job running. Unloading, deleting,
-wiping, or editing the buffer releases it and requests termination of its
-job. See |ShoutRelease|.
+Closing the last window leaves the job running.  Unloading, deleting,
+wiping out or editing the buffer releases it and requests termination of
+its job.  See |ShoutRelease|.
 
-Each window follows output while its cursor is on the last line. Move up
-to read earlier output. Press |G| to resume following.
+Each window follows new output while its cursor is on the last line.
+Move up to read earlier output.  Press |G| to resume following.
 
-The header gives the command, directory, and start time. The last line
-gives the finish time, elapsed time, and exit status, or a launch error.
+The header gives the command, directory and start time.  The last line
+gives the finish time, elapsed time and exit status, or a launch error.
 
 	Finished:	The shell exited with status zero.
 	Failed:		The shell exited nonzero or failed to start.
 	Stopped:	Shout accepted a stop request.
 
-Output limits                                                   *shout-limits*
+OUTPUT LIMITS							*shout-limits*
 
-Shout strips common terminal control sequences. A carriage return can
-replace the incomplete line. Long lines end in `[line truncated]`.
+Shout strips common terminal escape sequences.  Text after a carriage
+return replaces the unfinished line.  Lines exceeding |shout-max_line_bytes|
+end in `[line truncated]`.
 
-Shout discards the oldest complete lines to fit |shout-max_lines| and
-|shout-max_bytes|. The header, status, `[earlier output truncated]` notice
-and incomplete line are excluded. See also |shout-max_line_bytes|.
+Shout discards the oldest complete lines and their locations to meet
+|shout-max_lines| and |shout-max_bytes|.  These limits exclude the header,
+status, unfinished line and `[earlier output truncated]` notice.
 
 ==============================================================================
-Source locations                                             *shout-locations*
+Source locations					     *shout-locations*
 
-Shout highlights references to existing files in complete output lines.
-Locations are available during and after a run.
+Shout highlights references to existing files as each output line is
+completed.  Press <CR> anywhere on the line to visit the file.
 
-In the addressed buffer, |:Shn| searches after the cursor line and |:Shp|
-before it. Elsewhere, both start at the last location visited in that run.
-With no selection, |:Shn| visits the first retained location and |:Shp|
-the last. Neither wraps. A failed jump leaves the selection unchanged.
+In the target Shout buffer, |:Shn| searches after the cursor line and |:Shp|
+before it.  Elsewhere they continue from the last location visited in this
+run.  If none is selected, |:Shn| visits the first remaining location and
+|:Shp| the last.  Neither wraps.  A failed jump keeps the selection.
 
-A jump highlights the selected line and moves the cursor in one output
-window in the current tab, if present. Shout tries these source windows
-in order:
+A jump highlights the selected line and moves the cursor to the reference
+in one output window in this tab page, if present.  For the source file,
+Shout tries these windows in order:
 
 	1. The current editing window.
-	2. A window in this tab already showing the file.
+	2. A window in this tab page already showing the file.
 	3. The source window from the last jump or command invocation.
 
-If none is suitable, Shout opens a horizontal split. Jumps preserve
+If none is suitable, Shout opens a horizontal split.  Jumps preserve
 unsaved changes and respect 'winfixbuf'.
 
-Built-in forms                                                 *shout-formats*
->
-	{path}:{line}:
-	{path}:{line}:{column}:
-	{path}({line},{column}):
-	--> {path}:{line}:{column}
-	File "{path}", line {line}
-<
-Lines and byte columns start at one. The default column is one. Shout
-skips clipped lines and ambiguous references.
+BUILT-IN FORMATS					       *shout-formats*
 
-Paths are literal. Relative paths start in the run directory. Shout tracks
-GNU make's directory messages. A shell `cd` does not change Shout's base
-directory. Use absolute paths for interleaved parallel builds.
+After any leading whitespace, Shout recognizes these forms. >
+	{file}:{line}:
+	{file}:{line}:{column}:
+	{file}({line},{column}):
+	--> {file}:{line}:{column}
+	File "{file}", line {line}
+<
+Lines and byte columns start at 1.  The default column is 1.  Shout skips
+truncated lines and ambiguous references.  A line can have at most one
+location.
+
+Paths are literal.  Relative paths start in the job's working directory.
+Shout tracks GNU make's directory messages, but cannot follow a shell `cd`.
+If the messages are improperly nested, Shout ignores relative paths for
+the rest of the run.
 
 ==============================================================================
-Options                                                         *shout-config*
+Options								*shout-config*
 
-require('shout').setup([{opts}])                               *shout.setup()*
-	Set options for subsequent runs. Omitted options revert to their
-	defaults. Call without arguments to reset all options.
+require('shout').setup([{opts}])			       *shout.setup()*
+	Set options for subsequent runs.  Omitted options revert to their
+	defaults.  Call without arguments to reset all options.
+	All limits are positive integers up to 2147483647.
 
-max_buffers                                                *shout-max_buffers*
+max_buffers						   *shout-max_buffers*
 	Maximum number of Shout buffers, including hidden and unlisted
-	buffers. Lowering the limit keeps existing buffers. At the limit,
-	reuse a buffer or free one with |:bdelete|. Default 8.
+	buffers.  Lowering the limit keeps existing buffers.  At the limit,
+	reuse a buffer or free one with |:bdelete|.  Default 8.
 
-shell                                                            *shout-shell*
-	List containing the executable and its arguments. Shout appends
-	the script as the last argument. The default, nil, uses 'shell'
-	and 'shellcmdflag'. >lua
+shell								 *shout-shell*
+	List containing the shell executable and its arguments.  Shout
+	appends the script as the last argument.  The default (nil) uses
+	'shell' and 'shellcmdflag'. >lua
 		require('shout').setup({ shell = { '/bin/zsh', '-ic' } })
 <
-The remaining options may also be passed to |shout.run()|. All limits
-are positive integers.
 
-max_lines                                                    *shout-max_lines*
-	Maximum number of complete output lines. Default 12000.
+max_lines						     *shout-max_lines*
+	Maximum number of complete output lines.  Default 12000.
 
-max_bytes                                                    *shout-max_bytes*
+max_bytes						     *shout-max_bytes*
 	Maximum bytes of complete output, counting one byte per newline.
 	Default 8388608 (8 MiB).
 
-max_line_bytes                                          *shout-max_line_bytes*
+max_line_bytes						*shout-max_line_bytes*
 	Maximum bytes per line, including any truncation marker.
-	Minimum 17. Default 8192.
+	Default 8192.  Minimum 17.
 
-builtin_recognizers                                *shout-builtin_recognizers*
-	Recognize the forms in |shout-formats|. Default true.
+builtin_recognizers				   *shout-builtin_recognizers*
+	Recognize the forms in |shout-formats|.  Default true.
 
-recognizers                                                *shout-recognizers*
-	List of functions, called in order for each retained complete
-	line except clipped lines and make directory messages. Default {}.
-	Each function takes the line text and returns nil or a list of
-	candidate tables:
+recognizers						   *shout-recognizers*
+	List of functions called in order for each complete line kept by
+	Shout, except truncated lines and make directory messages.
+	Default {}.  Each function takes the line text and returns nil
+	or a list of candidate tables.
 
 	Field		Meaning ~
-	filename	Literal path, absolute, or relative.
-	lnum		Source line, starting at one.
-	col		Source byte column, starting at one. Default 1.
-	start_col	First byte of the match, starting at zero.
-	end_col		Byte just past the match.
+	filename	Nonempty file name, absolute or relative.
+	lnum		Source line number, starting at 1.
+	col		Source byte column, starting at 1.  Default 1.
+	start_col	Byte offset of the match, starting at 0.
+	end_col		Byte offset just past the match.
 
-	The match must be nonempty. Built-in and custom candidates share
-	a limit of 32 per line. Shout skips lines over the limit and lines
-	with conflicting destinations. An error or invalid result skips
-	the line and disables that function for the rest of the run.
+	The match must lie within the line and be nonempty.  Built-in and
+	custom candidates share a limit of 32 per line.  Shout skips lines
+	over the limit or with conflicting destinations.  An error or
+	invalid result skips the line and disables that function for the
+	rest of the run.
 
-	For example, to recognize `file.c[12]`: >lua
+	This recognizer matches lines of the form `file.c[12]`. >lua
 		local function bracket(line)
-		    local path, n = line:match('^(.+)%[([1-9]%d*)%]$')
-		    if path then
+		    local file, n = line:match('^(.+)%[([1-9]%d*)%]$')
+		    if file then
 			return { {
-			    filename = path, lnum = tonumber(n),
+			    filename = file, lnum = tonumber(n),
 			    start_col = 0, end_col = #line,
 			} }
 		    end
@@ -211,98 +227,109 @@ recognizers                                                *shout-recognizers*
 		require('shout').setup({ recognizers = { bracket } })
 <
 ==============================================================================
-Lua                                                                *shout-api*
+Lua API								   *shout-api*
 
-Here `shout` is `require('shout')`. {buf} is a positive buffer number.
-Invalid arguments raise an error. Other failures return nil and an error
-message. See |shout.setup()| for configuration.
+Here `shout` is `require('shout')`.  {buf} is a positive buffer number.
+Invalid arguments raise an error.  Other failures return nil and an error
+message.  See |shout.setup()| for configuration.
 
-During setup and finalization of a run, inspection and jumps can fail.
-Locations are also unavailable while Shout updates the output.
+Inspection and jumps can fail while a run starts or finishes.  Locations
+are also unavailable while Shout updates the output.
 
-shout.run({command} [, {opts}])                                  *shout.run()*
-	Start a run and return its buffer number. See |:Sh|. Options:
+shout.run({command} [, {opts}])					 *shout.run()*
+	Start {command} and return the buffer number.  If `buf` is omitted,
+	create a new buffer without changing the default.
 
-	buf	Reuse this Shout buffer. Required if {command} is nil,
-		empty or all whitespace, in which case the command repeats.
-	cwd	Absolute working directory. Defaults to the current
+	Option  Meaning ~
+	buf	Reuse this Shout buffer.  Required for a repeat.
+	cwd	Absolute working directory.  Defaults to the current.
 		directory for a new command or the original for a repeat.
-	hidden	If true, skip opening a window. Existing windows stay
-		open. Default false.
-	
-	A repeat keeps explicit limits and recognizers unless overridden.
-	Other settings use the current defaults. See |shout-config|.
+	hidden	If true, skip opening a window.  Default false.
+
+	If {command} is nil, empty or all whitespace, repeat the command
+	in `buf`.
+
+	{opts} also accepts the output limits and recognizer options in
+	|shout-config|.  A repeat keeps these overrides unless new values
+	are supplied.  Other settings use the current defaults.
 
 	If the shell fails to start and the failed run is still in the
-	buffer, a third return value gives its buffer number. A nonzero
-	shell exit is reported by |shout.get_run()|.
+	buffer, a third return value gives the buffer number.  A nonzero
+	exit status is reported by |shout.get_run()|.
 
-shout.show({buf})                                               *shout.show()*
-	Show the buffer as for |:Sho|. Return true on success.
+shout.show({buf})						*shout.show()*
+	Show {buf} as for |:Sho|.  Return true on success.
 
-shout.stop({buf})                                               *shout.stop()*
-	Request a stop as for |:Shh|. Return true if accepted.
+shout.stop({buf})						*shout.stop()*
+	Request a stop as for |:Shh|.  Return true if accepted.
 
-shout.jump({buf}, {target})                                     *shout.jump()*
-	Visit a location and return true on success. A positive count
-	moves forward, a negative count backward. Zero requires {buf} to be
-	current and visits the cursor line. Pass a location from
-	|shout.get_locations()| to visit it directly.
+shout.jump({buf}, {target})					*shout.jump()*
+	Jump to a location and return true on success.  A positive integer
+	moves that many locations forward, a negative integer backward.
+	Zero visits the cursor line and requires {buf} to be current.
+	Pass a location from |shout.get_locations()| to visit it directly.
 
-shout.list_bufs()                                          *shout.list_bufs()*
-	Return Shout buffer numbers in ascending order.
+shout.get_default_buf()				     *shout.get_default_buf()*
+	Return the default Shout buffer number, or nil if there is none.
 
-shout.get_run({buf})                                         *shout.get_run()*
-	Return a snapshot of the current or last run:
+shout.list_bufs()					   *shout.list_bufs()*
+	Return a list of Shout buffer numbers in ascending order.
 
-	bufnr		Output buffer number.
-	id		Run identifier. Changes on every repeat.
+shout.get_run({buf})					     *shout.get_run()*
+	Return a snapshot of the current or last run in {buf}.
+
+	Field		Meaning ~
+	bufnr		Shout buffer number.
+	id		Run identifier.  Changes on each run.
 	command		Shell command.
 	cwd		Working directory.
-	status		"running", "stopping", or "finished"
-	stopped		Whether a stop request was accepted.
-	truncated	Whether output was discarded or a line clipped.
-	elapsed		Elapsed seconds at completion.
-	exit_code	Shell exit status, if the shell exited.
+	status		"running", "stopping" or "finished".
+	stopped		True if a stop request was accepted.
+	truncated	True if output was discarded or a line truncated.
+	elapsed		Elapsed time in seconds when finished.
+	exit_code	Shell exit status, if available.
 	error		Reason the shell failed to start, if any.
 
-shout.get_locations({buf})                             *shout.get_locations()*
-	Return retained locations in output order. Each has `filename`
-	(absolute), `lnum`, `col`, `output_lnum`, `output_col`, and `ref`.
-	Lines and byte columns start at one. The opaque `ref` remains
-	valid until the line is discarded, the run is replaced or the
-	buffer is released. Output positions are a snapshot. To set the
-	quickfix list for buffer 4: >lua
+shout.get_locations({buf})			       *shout.get_locations()*
+	Return a list of locations in output order.  Each has an absolute
+	`filename`, source position (`lnum`, `col`), output position
+	(`output_lnum`, `output_col`) and an opaque string `ref`.  Lines
+	and byte columns start at 1.
+
+	Output positions can change as earlier lines are discarded.
+	|shout.jump()| uses `ref`, which remains valid until the line is
+	discarded, the run is replaced or the buffer is released.
+
+	Copy the locations in buffer 4 to a new quickfix list. >lua
 		local locs = assert(require('shout').get_locations(4))
 		vim.fn.setqflist(locs, ' ')
 <
 ==============================================================================
-Events                                                          *shout-events*
+Events								*shout-events*
 
-Use |User| with the following patterns. In a Lua callback, `ev.data.bufnr`
-identifies the output buffer, which need not be current.
+Use |User| with the following patterns.  In a Lua callback, `ev.data.bufnr`
+identifies the Shout buffer, which need not be current.
 
-ShoutFinish                                                      *ShoutFinish*
-	The final output and locations are available, including on stop
-	or launch failure. `ev.data` is the snapshot described in
-	|shout.get_run()|. A handler may immediately reuse the buffer.
+ShoutFinish							 *ShoutFinish*
+	The run has finished, stopped or failed to start.  The final
+	output and locations are available.  `ev.data` is the snapshot
+	from |shout.get_run()|.  A handler may reuse the buffer at once.
 
-ShoutRelease                                                    *ShoutRelease*
-	Emitted after Shout releases the buffer. `ev.data` contains
-	`bufnr` and `id`. The buffer may no longer exist when the
-	handler runs. A run released before completion emits no
-	|ShoutFinish|.
+ShoutRelease							*ShoutRelease*
+	Shout has released the buffer.  `ev.data` contains `bufnr` and
+	`id`.  The buffer may no longer exist when the handler runs.
+	A run released before completion emits no |ShoutFinish|.
 
 ==============================================================================
-Highlight groups                                            *shout-highlights*
+Highlight groups					    *shout-highlights*
 
 	Group		Default link	Used for ~
 	ShoutMeta	Comment		Header and status labels
 	ShoutCommand	Normal		Command in the header
 	ShoutLocation	Underlined	Source reference
-	ShoutSelected	Visual		Selected location line
+	ShoutSelected	Visual		Selected output line
 	ShoutSuccess	DiagnosticOk	Zero exit status
-	ShoutFailure	DiagnosticError	Nonzero status and errors
-	ShoutWarning	DiagnosticWarn	Warnings
+	ShoutFailure	DiagnosticError	Nonzero status, error labels
+	ShoutWarning	DiagnosticWarn	Warning labels
 
  vim:tw=78:ts=8:noet:ft=help:norl:

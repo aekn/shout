@@ -5,7 +5,7 @@ end
 vim.g.loaded_shout = true
 
 local function complete(lead, line, pos)
-    local shell = line:sub(1, pos):match("%f[%a]Sh%s+(.*)$")
+    local shell = line:sub(1, pos):match("%f[%a]Sh!?%s+(.*)$")
 
     if not shell or lead:find("[\"'\\|;&<>]") then
         return {}
@@ -34,6 +34,7 @@ for name, desc in pairs(descriptions) do
     end, {
         addr = "buffers",
         range = true,
+        bang = name == "Sh",
         nargs = name == "Sh" and "*" or nil,
         complete = name == "Sh" and complete or nil,
         bar = name ~= "Sh",

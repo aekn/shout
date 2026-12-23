@@ -9,6 +9,7 @@ local window = require("shout.window")
 local M = {}
 
 local buffers = {}
+local default_buf
 local allocating = false
 local next_run_id = 0
 
@@ -61,6 +62,10 @@ local function release(buf, entry)
 
     buffers[buf] = nil
 
+    if default_buf == buf then
+        default_buf = nil
+    end
+
     local run = entry.run
     local id = run.id
     entry.run = nil
@@ -106,10 +111,6 @@ local function attach(buf, entry)
 end
 
 local function lookup(buf)
-    if not buf then
-        return nil, "buffer address required"
-    end
-
     local entry = owned_entry(buf)
 
     if entry then
@@ -406,6 +407,11 @@ local function run(command, opts, mods)
 
     local buf = opts.buf
     local repeat_run = command == nil or not command:find("%S")
+
+    if repeat_run and not buf then
+        return nil, opts.default and "no default buffer" or "buffer address required"
+    end
+
     local create = not repeat_run and buf == nil
     local entry, err
 
@@ -454,6 +460,10 @@ local function run(command, opts, mods)
 
         if not buf then
             return nil, entry
+        end
+
+        if opts.default then
+            default_buf = buf
         end
     else
         entry.run = run
@@ -587,6 +597,14 @@ function M.jump(buf, target)
     return jump(buf, target)
 end
 
+function M.get_default_buf()
+    if default_buf and owned_entry(default_buf) then
+        return default_buf
+    end
+
+    return nil
+end
+
 function M.list_bufs()
     local result = {}
 
@@ -637,27 +655,44 @@ function M.command(name, args)
         return reject(nil, "expected one buffer address")
     end
 
-    local address = args.range == 1 and args.line1 or nil
+    local buf = args.range == 1 and args.line1 or nil
     local mods = args.smods
+    local use_default = not buf and not args.bang
 
     if name ~= "Sh" and name ~= "Sho" and window.placement(mods) then
-        return reject(address, "unexpected placement")
+        return reject(buf, "unexpected placement")
+    end
+
+    if args.bang then
+        if buf then
+            return reject(buf, "unexpected buffer address")
+        end
+
+        if not args.args:find("%S") then
+            return reject(nil, "command required")
+        end
+    elseif use_default then
+        buf = M.get_default_buf()
     end
 
     local ok, err, failed_buf
 
     if name == "Sh" then
-        ok, err, failed_buf = run(args.args, { buf = address }, mods)
+        ok, err, failed_buf = run(
+            args.args, { buf = buf, default = use_default }, mods
+        )
+    elseif not buf then
+        return reject(nil, "no default buffer")
     elseif name == "Sho" then
-        ok, err = show(address, mods)
+        ok, err = show(buf, mods)
     elseif name == "Shn" or name == "Shp" then
-        ok, err = jump(address, name == "Shn" and 1 or -1, mods)
+        ok, err = jump(buf, name == "Shn" and 1 or -1, mods)
     else
-        ok, err = stop(address)
+        ok, err = stop(buf)
     end
 
     if not ok then
-        reject(failed_buf or address, err)
+        reject(failed_buf or buf, err)
     end
 end
 

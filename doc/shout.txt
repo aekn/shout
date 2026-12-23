@@ -145,12 +145,25 @@ unsaved changes and respect 'winfixbuf'.
 
 BUILT-IN FORMATS					       *shout-formats*
 
-After any leading whitespace, Shout recognizes these forms. >
-	{file}:{line}:
-	{file}:{line}:{column}:
-	{file}({line},{column}):
-	--> {file}:{line}:{column}
-	File "{file}", line {line}
+Shout recognizes common source location formats, for example: >
+	main.c:12:
+	main.c:12:5: error: expected expression
+	main.py:12:5 - error: incompatible type
+	main.cpp(12,5): error: invalid expression
+	In file included from main.c:12:
+	  from include/common.h:8:
+	main.go:12 +0x38
+	0x0004 00004 (main.go:12) RET
+	File "main.py", line 12
+	--> src/main.rs:12:5
+	::: src/lib.rs:12:5
+	at src/main.rs:12:5
+	thread 'main' panicked at src/main.rs:12:5:
+	#0 0x123 in main main.c:12:5
+	#0 main main.c:12 (exe+0x123)
+	make: *** [Makefile:12: test] Error 1
+	CMake Error at CMakeLists.txt:12 (project):
+	build.sh: line 12: command not found
 <
 Lines and byte columns start at 1.  The default column is 1.  Shout skips
 truncated lines and ambiguous references.  A line can have at most one

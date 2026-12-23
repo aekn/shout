@@ -5,6 +5,43 @@ local max_coordinate = 2147483647
 local max_cached_paths = 1024
 local max_dirs = 64
 
+local colon_byte = (":"):byte()
+local cmake_end = "^%s+%([^()]+%)%s*:?%s*$"
+
+local make_prefixes = {
+    { "^g?make%[%d+%]: %*%*%* %[()", "^:%s+.-%]" },
+    { "^g?make: %*%*%* %[()",        "^:%s+.-%]" },
+}
+
+local prefixes = {
+    ["-"] = { { "^%-%->%s+()",                "^%s*$" } },
+    [":"] = { { "^:::%s+()",                  "^%s*$" } },
+    a     = { { "^at%s+()",                   "^%s*$" } },
+    I     = { { "^In file included from%s+()", "^[:,]?%s*$" } },
+    f     = { { "^from%s+()",                  "^[:,]?%s*$" } },
+    t     = {
+        { "^thread '.-' %(%d+%) panicked at%s+()", "^:" },
+        { "^thread '.-' panicked at%s+()",         "^:" },
+    },
+    m     = make_prefixes,
+    g     = make_prefixes,
+    ["#"] = {
+        { "^#%d+%s+0x%x+%s+in%s+()", "^%s*$",                 true },
+        { "^#%d+%s+()",              "^%s+%(.+%+0x%x+%)%s*$", true },
+    },
+    ["0"] = { { "^0x%x+%s+%d+%s+%(()", "^%)%s" } },
+    C     = {
+        { "^CMake Error at%s+()",           cmake_end },
+        { "^CMake Warning at%s+()",         cmake_end },
+        { "^CMake Warning %(dev%) at%s+()", cmake_end },
+    },
+}
+
+local tracebacks = {
+    F     = '^()File "(.-)", line (%d+)()',
+    ["|"] = '^[|%s]+()File "(.-)", line (%d+)()',
+}
+
 function M.new(cwd)
     return { dirs = { { path = cwd, depth = -1 } } }
 end
@@ -40,71 +77,175 @@ local function candidate(filename, lnum, col, start_col, end_col)
 end
 
 local function add_builtin(cands, filename, line, column, first, after)
+    cands.count = cands.count + 1
+    if cands.count > max_candidates then
+        return false
+    end
+
     local cand = candidate(
         filename, tonumber(line), tonumber(column), first - 1, after - 1
     )
-
     if cand then
         cands[#cands + 1] = cand
+    end
+
+    return true
+end
+
+local function colon_end(text, after, suffix, indented)
+    if suffix then
+        return text:match(suffix, after) and after or nil
+    end
+
+    if text:byte(after) == colon_byte then
+        return after + 1
+    end
+
+    if after > #text
+        or text:match("^%s*$", after)
+        or text:match("^%s+%-%s+", after)
+        or text:match("^%s+%+0x%x+%s*$", after)
+        or (indented and text:match(cmake_end, after))
+    then
+        return after
+    end
+end
+
+local function colon_candidates(cands, text, first, suffix, frame)
+    local pos = first
+    local count = 0
+
+    while true do
+        local colon, _, line, after = text:find(":(%d+)()", pos)
+        if not colon then
+            return true
+        end
+
+        count = count + 1
+        if count > max_candidates then
+            return false
+        end
+
+        local column, last = text:match("^:(%d+)()", after)
+        local ending = last and colon_end(text, last, suffix, first > 1)
+
+        if not ending then
+            column = nil
+            ending = colon_end(text, after, suffix, first > 1)
+        end
+
+        if ending then
+            local start = first
+
+            while start < colon do
+                if not add_builtin(
+                    cands, text:sub(start, colon - 1),
+                    line, column, start, ending
+                ) then
+                    return false
+                end
+
+                if not frame then
+                    break
+                end
+
+                start = text:match("%s+()", start)
+                if not start then
+                    break
+                end
+            end
+        end
+
+        pos = after
+    end
+end
+
+local function paren_candidates(cands, text, first)
+    local pos = first
+    local count = 0
+
+    while true do
+        local paren, _, line, after = text:find("%((%d+)()", pos)
+        if not paren then
+            return true
+        end
+
+        count = count + 1
+        if count > max_candidates then
+            return false
+        end
+
+        local col, ending = text:match("^,%s*(%d+)%)()%s*:", after)
+        ending = ending or text:match("^%)()%s*:", after)
+
+        if ending and not add_builtin(
+            cands, text:sub(first, paren - 1), line, col, first, ending
+        ) then
+            return false
+        end
+
+        pos = after
     end
 end
 
 local function builtin_candidates(text)
     local first = text:find("%S")
-
     if not first then
         return
     end
 
-    local cands = {}
-    local start = text:match("^%-%->%s+()", first)
+    local cands = { count = 0 }
+    local key = text:sub(first, first)
+    local rules = prefixes[key]
 
-    if start then
-        local path, line, col, after = text:match("^(.+):(%d+):(%d+)()%s*$", start)
+    if rules then
+        for _, rule in ipairs(rules) do
+            local start = text:match(rule[1], first)
 
-        if path then
-            add_builtin(cands, path, line, col, start, after)
-            return cands
+            if start and not colon_candidates(
+                cands, text, start, rule[2], rule[3]
+            ) then
+                return false
+            end
         end
     end
 
-    local path, line, after = text:match('^File "(.-)", line (%d+)()', first)
+    local traceback = tracebacks[key]
+    if traceback then
+        local start, path, line, after = text:match(traceback, first)
 
-    if path then
-        add_builtin(cands, path, line, nil, first, after)
-        return cands
+        if path
+            and (after > #text or text:match("^[,%s]", after))
+            and not add_builtin(cands, path, line, nil, start, after)
+        then
+            return false
+        end
     end
 
-    local colon, _, lnum, next_col = text:find(":(%d+):()", first)
-    local paren, _, paren_line, paren_col, ending = text:find("%((%d+),(%d+)%)()%s*:", first)
-    local count = 0
+    local pos = text:find(": line ", first, true)
+    while pos do
+        local named, _, line, after = text:find(": line (%d+)():", pos)
+        if not named then
+            break
+        end
 
-    while colon or paren do
-        count = count + 1
-
-        if count > max_candidates then
+        if not add_builtin(
+            cands, text:sub(first, named - 1), line, nil, first, after
+        ) then
             return false
         end
 
-        if paren and (not colon or paren < colon) then
-            add_builtin(
-                cands, text:sub(first, paren - 1), paren_line, paren_col, first, ending
-            )
-
-            paren, _, paren_line, paren_col, ending = text:find(
-                "%((%d+),(%d+)%)()%s*:", paren + 1
-            )
-        else
-            local column, last = text:match("^(%d+):()", next_col)
-
-            add_builtin(
-                cands, text:sub(first, colon - 1), lnum, column, first, last or next_col
-            )
-
-            colon, _, lnum, next_col = text:find(":(%d+):()", colon + 1)
-        end
+        pos = after
     end
 
+    if not colon_candidates(cands, text, first)
+        or (text:find("(", first, true)
+            and not paren_candidates(cands, text, first))
+    then
+        return false
+    end
+
+    cands.count = nil
     return cands
 end
 
@@ -138,13 +279,11 @@ end
 
 local function resolve_file(cwd, path, cache)
     local raw = rooted(cwd, path)
-
     if not raw then
         return
     end
 
     local cached = cache[raw]
-
     if cached ~= nil then
         return cached or nil
     end
@@ -162,13 +301,14 @@ end
 
 local function append_candidates(cands, fn, text)
     local values = fn(text)
-
     if values == nil then
         return true
     end
 
-    assert(type(values) == "table" and getmetatable(values) == nil,
-        "expected candidate list")
+    assert(
+        type(values) == "table" and getmetatable(values) == nil,
+        "expected candidate list"
+    )
 
     if #values > max_candidates - #cands then
         return false
@@ -187,10 +327,13 @@ local function append_candidates(cands, fn, text)
             rawget(value, "end_col")
         )
 
-        assert(cand
-            and valid_integer(cand.start_col, 0, #text)
-            and valid_integer(cand.end_col, cand.start_col + 1, #text),
-            "invalid candidate " .. i)
+        assert(
+            cand
+                and valid_integer(cand.start_col, 0, #text)
+                and valid_integer(cand.end_col, cand.start_col + 1, #text),
+            "invalid candidate " .. i
+        )
+
         cands[#cands + 1] = cand
     end
 
@@ -201,7 +344,6 @@ local function collect_custom(state, text, cands, recognizers, owned)
     for i, fn in ipairs(recognizers) do
         if not (state.disabled and state.disabled[fn]) then
             local ok, accepted = pcall(append_candidates, cands, fn, text)
-
             if not owned() then
                 return nil
             end
@@ -210,7 +352,8 @@ local function collect_custom(state, text, cands, recognizers, owned)
                 state.disabled = state.disabled or {}
                 state.disabled[fn] = true
 
-                local reason = type(accepted) == "string" and accepted or "callback failed"
+                local reason =
+                    type(accepted) == "string" and accepted or "callback failed"
 
                 vim.schedule(function()
                     local message = (
@@ -237,7 +380,6 @@ local function recognize_line(state, text, cache, builtin, custom, owned)
 
     if builtin and (text:find(":", 1, true) or text:find('File "', 1, true)) then
         cands = builtin_candidates(text)
-
         if cands == false then
             return
         end
@@ -247,7 +389,6 @@ local function recognize_line(state, text, cache, builtin, custom, owned)
         cands = cands or {}
 
         local accepted = collect_custom(state, text, cands, custom, owned)
-
         if accepted == nil then
             return nil, true
         end
@@ -265,13 +406,16 @@ local function recognize_line(state, text, cache, builtin, custom, owned)
     local dirs = state.dirs
 
     for _, cand in ipairs(cands) do
-        local path = resolve_file(dirs and dirs[#dirs].path, cand.filename, cache)
+        local path = resolve_file(
+            dirs and dirs[#dirs].path, cand.filename, cache
+        )
 
         if path then
             if dirs and cand.filename:sub(1, 1) ~= "/" then
                 for i = 1, #dirs - 1 do
-                    local other = resolve_file(dirs[i].path, cand.filename, cache)
-
+                    local other = resolve_file(
+                        dirs[i].path, cand.filename, cache
+                    )
                     if other and other ~= path then
                         return
                     end
@@ -299,10 +443,14 @@ local function track_directory(state, text)
         return false
     end
 
-    local tool, depth, action, path = text:match("^%s*(g?make)%[(%d+)%]: (%a+) directory ['`](.*)'%s*$")
+    local tool, depth, action, path = text:match(
+        "^%s*(g?make)%[(%d+)%]: (%a+) directory ['`](.*)'%s*$"
+    )
 
     if not tool then
-        tool, action, path = text:match("^%s*(g?make): (%a+) directory ['`](.*)'%s*$")
+        tool, action, path = text:match(
+            "^%s*(g?make): (%a+) directory ['`](.*)'%s*$"
+        )
         depth = 0
     end
 
@@ -311,7 +459,6 @@ local function track_directory(state, text)
     end
 
     local dirs = state.dirs
-
     if not dirs then
         return true
     end
@@ -348,7 +495,7 @@ local labels = {
 }
 
 local function highlight_label(text, loc)
-    local first = text:match("^%s*:?%s*()", loc.end_col + 1)
+    local first = text:match("^%s*[:%-]?%s*()", loc.end_col + 1)
     local label = text:match("^([%a ]+:)", first)
     local group = labels[label]
 
@@ -371,8 +518,9 @@ function M.batch(state, settings, lines, skip, truncated_lines, row, owned)
         if truncated and text:match("^%s*g?make") then
             state.dirs = nil
         elseif not truncated and not track_directory(state, text) and i > skip then
-            local loc, abandoned = recognize_line(state, text, cache, builtin, custom, owned)
-
+            local loc, abandoned = recognize_line(
+                state, text, cache, builtin, custom, owned
+            )
             if abandoned then
                 return
             end

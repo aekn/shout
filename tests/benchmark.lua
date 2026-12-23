@@ -165,6 +165,19 @@ local function run()
         locations = 12000, repeat_run = true,
     }
 
+    local mixed = table.concat({
+        "foo.c:%d:1: warning: example",
+        "In file included from foo.c:%d:1,",
+        "  --> foo.c:%d:1",
+        "#0 0x123 in f foo.c:%d:1",
+        "make: *** [foo.c:%d: test] Error 1",
+    }, "\\n")
+    generate(('for(i=1;i<=20000;i++) printf "%s\\n",i,i,i,i,i'):format(mixed))
+    benchmark {
+        name = "100k mixed", locations = 12000,
+        last = "make: *** [foo.c:20000: test] Error 1",
+    }
+
     numbered(100000, [[\033[31m%016d\033[0m]])
     benchmark { name = "100k ANSI", last = last }
     generate([[for(i=0;i<10000;i++) printf "%2048s\n","x"]])

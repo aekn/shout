@@ -280,6 +280,58 @@ test("trimming invalidates only discarded references and preserves readers", fun
     equal(api.nvim_win_get_cursor(0)[1], 2)
 end)
 
+test("built-in formats identify source locations", function()
+    local cwd = fn.getcwd()
+    local cases = {
+        { "main.c:12:", "main.c", 12 },
+        { "main.c:12:5: error: example", "main.c", 12, 5 },
+        { "main.c(12): error: example", "main.c", 12 },
+        { "main.c(12, 5): error: example", "main.c", 12, 5 },
+        { "In file included from main.c:12:5,", "main.c", 12, 5 },
+        { "    from main.c:12:", "main.c", 12 },
+        { "main.go:12", "main.go", 12 },
+        { "main.go:12:5", "main.go", 12, 5 },
+        { "\t" .. cwd .. "/main.go:12 +0x38", "main.go", 12 },
+        { "0x0004 00004 (main.go:12) RET", "main.go", 12 },
+        { '  File "main.py", line 12, in main', "main.py", 12 },
+        { '  | File "main.py", line 12', "main.py", 12 },
+        { "main.py:12:5 - error: example", "main.py", 12, 5 },
+        { "  --> main.rs:12:5", "main.rs", 12, 5 },
+        { "  ::: main.rs:12:5", "main.rs", 12, 5 },
+        { "  at main.rs:12:5", "main.rs", 12, 5 },
+        { "thread 'main' panicked at main.rs:12:5:", "main.rs", 12, 5 },
+        { "thread 'main' (123) panicked at main.rs:12:5:", "main.rs", 12, 5 },
+        { "make: *** [Makefile:12: test] Error 1", "Makefile", 12 },
+        { "gmake[1]: *** [Makefile:12: test] Error 1", "Makefile", 12 },
+        { "#0 0x123 in f(int, int) " .. cwd .. "/source file.cpp:12:5",
+          "source file.cpp", 12, 5 },
+        { "#0 main main.c:12 (exe+0x123)", "main.c", 12 },
+        { "CMake Error at CMakeLists.txt:12 (project):", "CMakeLists.txt", 12 },
+        { "  CMakeLists.txt:12 (include)", "CMakeLists.txt", 12 },
+        { "build.sh: line 12: command not found", "build.sh", 12 },
+    }
+    local lines = {}
+    for _, case in ipairs(cases) do
+        lines[#lines + 1] = case[1]
+        fn.writefile({ "source" }, case[2])
+    end
+    fn.writefile({}, "main.rs:13")
+    vim.list_extend(lines, {
+        "--> main.rs:13:5", "main.c:0:5:", "missing.c:12:5:",
+        "make: *** No rule to make target all",
+    })
+    fn.writefile(lines, "output")
+    local buf = assert(shout.run("cat output", { hidden = true }))
+    finished(buf)
+    local locs = shout.get_locations(buf)
+    equal(#locs, #cases)
+    for i, case in ipairs(cases) do
+        local loc = locs[i]
+        equal({ loc.filename, loc.lnum, loc.col },
+            { cwd .. "/" .. case[2], case[3], case[4] or 1 })
+    end
+end)
+
 test("ambiguous paths are skipped and jumps preserve unsaved edits", function()
     fn.writefile({ "a", "πb" }, "src")
     fn.writefile({ "other" }, "src:1")

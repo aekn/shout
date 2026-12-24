@@ -12,7 +12,7 @@ local function owns_buffer(buf, entry, run)
     return entry.run == run and api.nvim_buf_is_loaded(buf)
 end
 
-function M.initialize(buf, entry)
+function M.initialize(buf, entry, is_default)
     local function check()
         if not entry.run or not api.nvim_buf_is_loaded(buf) then
             error("buffer released", 0)
@@ -37,7 +37,13 @@ function M.initialize(buf, entry)
         end
     end
 
-    api.nvim_buf_set_name(buf, ("[Shout %d]"):format(buf))
+    local name = ("[Shout %d]"):format(buf)
+
+    if is_default and vim.fn.bufexists("[Shout]") == 0 then
+        name = "[Shout]"
+    end
+
+    api.nvim_buf_set_name(buf, name)
     check()
 
     vim.bo[buf].buflisted = true

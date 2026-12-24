@@ -382,7 +382,7 @@ local function prepare(buf, entry, create, mods, hidden)
             desc = "Follow source location",
         })
 
-        buffer.initialize(buf, entry)
+        buffer.initialize(buf, entry, buf == default_buf)
     end
 
     local function check()

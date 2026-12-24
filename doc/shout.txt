@@ -94,8 +94,9 @@ the job's process group may survive.
 Buffers							       *shout-buffers*
 
 A Shout buffer is a listed |scratch-buffer| named `[Shout N]`, where N is
-the buffer number.  Its 'filetype' is `shout` and 'modifiable' is off.
-Renaming or unlisting the buffer does not change its address.
+the buffer number.  The default is named `[Shout]` if available.  Its
+'filetype' is `shout` and 'modifiable' is off.  Renaming or unlisting the
+buffer does not change its address.
 
 Closing the last window leaves the job running.  Unloading, deleting,
 wiping out or editing the buffer releases it and requests termination of

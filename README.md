@@ -11,7 +11,7 @@ Requires Neovim 0.13 or later and a Bourne-compatible shell on a Unix-like syste
 vim.pack.add({ 'https://github.com/aekn/shout' })
 ```
 
-## Documentation
+## Usage
 
 See [`:help shout`].
 

@@ -195,7 +195,7 @@ shell								 *shout-shell*
 		require('shout').setup({ shell = { '/bin/zsh', '-ic' } })
 <
 max_lines						     *shout-max_lines*
-	Maximum number of complete output lines.  Default 12000.
+	Maximum number of complete output lines.  Default 25000.
 
 max_bytes						     *shout-max_bytes*
 	Maximum bytes of complete output, counting one byte per newline.

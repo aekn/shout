@@ -95,7 +95,7 @@ local function measure(case)
         if lines[1] == "[earlier output truncated]" then
             table.remove(lines, 1)
         end
-        assert(#lines == (case.lines or 12000), case.name .. " retention")
+        assert(#lines == (case.lines or 25000), case.name .. " retention")
         assert(lines[#lines] == case.last, case.name .. " final line")
         assert(#shout.get_locations(buf) == (case.locations or 0), case.name .. " locations")
         api.nvim_buf_delete(buf, { force = true })
@@ -159,10 +159,10 @@ local function run()
     numbered(100000, missing)
     benchmark { name = "100k missing", last = missing:format(100000) }
     numbered(100000, diag)
-    benchmark { name = "100k diagnostics", last = diag:format(100000), locations = 12000 }
+    benchmark { name = "100k diagnostics", last = diag:format(100000), locations = 25000 }
     benchmark {
         name = "100k rerun", last = diag:format(100000),
-        locations = 12000, repeat_run = true,
+        locations = 25000, repeat_run = true,
     }
 
     local mixed = table.concat({
@@ -174,7 +174,7 @@ local function run()
     }, "\\n")
     generate(('for(i=1;i<=20000;i++) printf "%s\\n",i,i,i,i,i'):format(mixed))
     benchmark {
-        name = "100k mixed", locations = 12000,
+        name = "100k mixed", locations = 25000,
         last = "make: *** [foo.c:20000: test] Error 1",
     }
 

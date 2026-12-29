@@ -3,7 +3,7 @@ local stream = require("shout.stream")
 local M = {}
 
 local run_defaults = {
-    max_lines = 12000,
+    max_lines = 25000,
     max_bytes = 8 * 1024 * 1024,
     max_line_bytes = 8 * 1024,
     builtin_recognizers = true,

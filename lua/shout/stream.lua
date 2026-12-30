@@ -148,7 +148,7 @@ function M.feed(s, data)
             and not s.escape
             and not s.cr
             and #text <= s.limit
-            and not text:find(control)
+            and (not text:find("%c") or not text:find(control))
         then
             lines[#lines + 1] = complete_prefix(text)
         else

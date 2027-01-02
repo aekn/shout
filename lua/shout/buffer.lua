@@ -167,11 +167,12 @@ function M.begin(buf, entry)
             cmd = "bcd",
             args = { run.cwd },
             magic = { file = false, bar = false },
+            mods = { silent = true },
         })
 
         if not ok then
             if owns_buffer(buf, entry, run) and api.nvim_get_current_buf() == buf then
-                api.nvim_cmd({ cmd = "bcd", bang = true })
+                api.nvim_cmd({ cmd = "bcd", bang = true, mods = { silent = true } })
             end
 
             return tostring(err)
